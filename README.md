@@ -6,6 +6,8 @@
 
 [Steam 创意工坊 · 基础包](https://steamcommunity.com/sharedfiles/filedetails/?id=3858287728) · [可选高清卡面](https://steamcommunity.com/sharedfiles/filedetails/?id=3858291318) · [English](#english)
 
+大概所有人都能看出来这东西是纯纯的AI Slop，所以我也不想演了，下方所有东西都由ChatGPT生成。
+
 ## 我想玩
 
 订阅基础包，在沙盒模式打开 **Q → 实体 → GDream**，生成街机。按 E 进入，F8 退出。曲库和谱面需要连接 Bestdori。高清包只替换卡面，不能单独运行。
