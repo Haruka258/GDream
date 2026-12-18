@@ -1,0 +1,342 @@
+if SERVER then
+    AddCSLuaFile()
+    AddCSLuaFile("gdream/offline.lua")
+    AddCSLuaFile("gdream/recruit_page.lua")
+    AddCSLuaFile("gdream/recruit_five.lua")
+    AddCSLuaFile("gdream/cl_recruit.lua")
+    AddCSLuaFile("gdream/cl_scores.lua")
+    AddCSLuaFile("gdream/cl_duo.lua")
+    if not game.SinglePlayer() then
+        for _,ext in ipairs({"mdl","vvd","phy","dx80.vtx","dx90.vtx"}) do
+            resource.AddSingleFile("models/gdream/cabinet." .. ext)
+            resource.AddSingleFile("models/gdream/duo." .. ext)
+        end
+        for _,name in ipairs(file.Find("materials/models/gdream/gdream_*.vmt","GAME")) do
+            resource.AddSingleFile("materials/models/gdream/" .. name)
+        end
+        resource.AddSingleFile("materials/entities/gdream_cabinet.png")
+        resource.AddSingleFile("materials/entities/gdream_duo.png")
+    end
+end
+
+ENT.Type = "anim"
+ENT.Base = "base_gmodentity"
+ENT.PrintName = "GDream"
+ENT.Category = "GDream"
+ENT.Spawnable = true
+ENT.RenderGroup = RENDERGROUP_OPAQUE
+local channel = "gdream_arcade_open"
+
+if SERVER then
+    util.AddNetworkString(channel)
+    local ledger = include("gdream/sv_scores.lua")
+    include("gdream/sv_recruit.lua")(ledger)
+    local duet = include("gdream/sv_duo.lua")
+    function ENT:SpawnFunction(ply, trace, className)
+        if not trace.Hit then return end
+        local machine = ents.Create(className)
+        if not IsValid(machine) then return end
+        local pos = trace.HitPos + trace.HitNormal * 2
+        machine:SetPos(pos)
+        -- StudioMDL rotates the control deck to local +Y.
+        machine:SetAngles(Angle(0, (ply:GetPos() - pos):Angle().y - 90, 0))
+        machine:Spawn()
+        machine:Activate()
+        return machine
+    end
+
+    function ENT:Initialize()
+        self:SetModel(self.Duo and "models/gdream/duo.mdl" or "models/gdream/cabinet.mdl")
+        self:PhysicsInit(SOLID_VPHYSICS)
+        self:SetMoveType(MOVETYPE_VPHYSICS)
+        self:SetSolid(SOLID_VPHYSICS)
+        self:SetUseType(SIMPLE_USE)
+        local phys = self:GetPhysicsObject()
+        if IsValid(phys) then phys:EnableMotion(false) end
+    end
+
+    function ENT:Use(ply)
+        if not IsValid(ply) or not ply:IsPlayer() then return end
+        if self:WorldSpaceCenter():DistToSqr(ply:EyePos()) > 128 * 128 then return end
+        if self.Duo then
+            local x = self:WorldToLocal(ply:GetEyeTrace().HitPos).x
+            if not duet.join(ply,self,x>=0 and 1 or 2,ledger) then return end
+        else
+            if duet.busy(ply) then return end
+        end
+        ledger.enter(ply,self)
+        net.Start(channel)
+        net.WriteEntity(self)
+        net.Send(ply)
+    end
+    return
+end
+
+local frame
+local playerPage = include("gdream/offline.lua")
+local attachScores = include("gdream/cl_scores.lua")
+local attachRecruit = include("gdream/cl_recruit.lua")
+local attachDuo = include("gdream/cl_duo.lua")
+-- GMod's DHTML drops Space and symbol keys before DOM keydown/keyup. Poll the
+-- engine key state and replay the transitions with the DOM codes the page uses.
+local polledKeys = {
+    [KEY_SPACE] = "Space",
+    [KEY_COMMA] = "Comma",
+    [KEY_PERIOD] = "Period",
+    [KEY_SLASH] = "Slash",
+    [KEY_SEMICOLON] = "Semicolon",
+    [KEY_APOSTROPHE] = "Quote",
+    [KEY_LBRACKET] = "BracketLeft",
+    [KEY_RBRACKET] = "BracketRight",
+    [KEY_BACKSLASH] = "Backslash",
+    [KEY_MINUS] = "Minus",
+    [KEY_EQUAL] = "Equal",
+    [KEY_BACKQUOTE] = "Backquote",
+    [KEY_PAD_DIVIDE] = "NumpadDivide",
+    [KEY_PAD_MULTIPLY] = "NumpadMultiply",
+    [KEY_PAD_MINUS] = "NumpadSubtract",
+    [KEY_PAD_PLUS] = "NumpadAdd",
+    [KEY_PAD_ENTER] = "NumpadEnter",
+    [KEY_PAD_DECIMAL] = "NumpadDecimal",
+}
+local function allowed(path)
+    if type(path) ~= "string" or #path > 160 then return false end
+    if path == "api/songs/all.5.json" or path == "api/bands/all.1.json" then return true end
+    if path=="api/gacha/all.3.json" or path=="api/cards/all.3.json" or path=="api/characters/main.2.json" then return true end
+    local detail=path:match("^api/cards/([1-9]%d*)%.json$")
+    if detail then return #detail<=7 end
+    local gacha=path:match("^api/gacha/([1-9]%d*)%.json$")
+    if gacha then return #gacha<=7 end
+    local diff = path:match("^api/charts/%d+/([a-z]+)%.json$")
+    if diff then return diff == "easy" or diff == "normal" or diff == "hard" or diff == "expert" or diff == "special" end
+    if path:match("^api/post/details%?id=%d+$") then return true end
+    local hash = path:match("^api/upload/file/(%x+)$")
+    if hash then return #hash == 40 end
+    local dir, track = path:match("^assets/jp/sound/bgm(%d+)_rip/bgm(%d+)%.mp3$")
+    return dir ~= nil and dir == track
+end
+
+-- Only the local client fetches song data. No binary payload crosses the game server.
+local fiveFiles = {
+    ["local/five/opening.webp"]="materials/gdream/five/opening.webp",
+    ["local/five/badge.png"]="materials/gdream/five/badge.png",
+    ["local/five/spark.png"]="materials/gdream/five/spark.png",
+    ["local/five/shine.png"]="materials/gdream/five/shine.png",
+    ["local/five/select.mp3"]="sound/gdream/select.mp3",
+    ["local/five/pool.mp3"]="sound/gdream/pool.mp3",
+    ["local/five/result.mp3"]="sound/gdream/result.mp3",
+    ["local/five/scout.ogg"]="sound/gdream/scout.ogg",
+    ["local/five/five.ogg"]="sound/gdream/five.ogg",
+}
+local function attachLibrary(panel)
+    panel:AddFunction("gdream", "request", function(id, path)
+        if type(id) ~= "number" or id < 1 or id > 10000000 or id ~= math.floor(id) then return end
+        local function send(chunk, state)
+            if not IsValid(panel) then return end
+            panel:QueueJavascript(string.format("window.gdreamReceive(%d,'%s',%d)", id, chunk, state))
+        end
+        if type(path) ~= "string" then send("", -403) return end
+        -- Lua patterns have no alternation; match the two suffixes separately.
+        local card,variant=path:match("^local/cards/(%d+)_(normal)%.webp$")
+        if not card then card,variant=path:match("^local/cards/(%d+)_(after_training)%.webp$") end
+        local asset=fiveFiles[path]
+        local pool=path:match("^local/banners/banner_gacha([1-9]%d*)%.webp$")
+        if pool and #pool<=7 then
+            asset="materials/banners/banner_gacha"..pool..".webp"
+            if not file.Exists(asset,"GAME") or file.Size(asset,"GAME")>4194304 then send("",-404) return end
+        end
+        local speech=path:match("^local/voice/([1-9]%d*)$")
+        if speech and #speech<=7 then
+            local base="sound/gdream/voice/"..speech
+            for _,ext in ipairs({".ogg",".mp3",".wav"}) do
+                if file.Exists(base..ext,"GAME") then asset=base..ext break end
+            end
+            if not asset or file.Size(asset,"GAME")>2097152 then send("",-404) return end
+        end
+        if card and #card<=9 then asset="materials/cards/"..card.."_"..variant..".webp" end
+        if asset then
+            local data=file.Read(asset,"GAME")
+            if not data then send("",-404) return end
+            for i=1,#data,24576 do
+                send(util.Base64Encode(data:sub(i,i+24575),true),0)
+            end
+            send("",1)
+            return
+        end
+        if not allowed(path) then send("", -403) return end
+        local url = "https://bestdori.com/" .. path
+        local media = path:match("^assets/") or path:match("^api/upload/")
+        local limit = 24 * 1024 * 1024
+        local function download(offset)
+            if not IsValid(panel) then return end
+            local headers = {}
+            if media then headers.Range = "bytes=" .. offset .. "-" .. (offset + 1048575) end
+            http.Fetch(url, function(body, size, responseHeaders, code)
+                if not IsValid(panel) then return end
+                if code ~= 200 and code ~= 206 then send("", -code) return end
+                if size == 0 or offset + size > limit then send("", -413) return end
+                local more = false
+                if code == 206 then
+                    local range = ""
+                    for key, value in pairs(responseHeaders) do
+                        if string.lower(key) == "content-range" then range = value end
+                    end
+                    local first, last, total = range:match("bytes (%d+)%-(%d+)/(%d+)")
+                    if tonumber(first) ~= offset or tonumber(last) ~= offset + size - 1
+                        or not total or tonumber(total) > limit or tonumber(total) < offset + size then
+                        send("", -416) return
+                    end
+                    more = offset + size < tonumber(total)
+                elseif offset > 0 then
+                    send("", -416) return
+                end
+                -- Encode each fragment separately so binary bytes never become JS source.
+                for i = 1, size, 24576 do
+                    send(util.Base64Encode(body:sub(i, i + 24575), true), 0)
+                end
+                if more then download(offset + size) else send("", 1) end
+            end, function() send("", -503) end, headers)
+        end
+        download(0)
+    end)
+end
+function ENT:Draw()
+    self:DrawModel()
+    local ply = LocalPlayer()
+    if ply:GetEyeTrace().Entity ~= self or ply:EyePos():DistToSqr(self:WorldSpaceCenter()) > 128 * 128 then return end
+    local side = self:WorldToLocal(ply:GetEyeTrace().HitPos).x >= 0 and 1 or 2
+    local pos = self:LocalToWorld(Vector(self.Duo and (side==1 and 24 or -24) or 0, 8, 47))
+    local angle = self:GetAngles()
+    angle:RotateAroundAxis(angle:Up(), 180)
+    angle:RotateAroundAxis(angle:Forward(), 90)
+    cam.Start3D2D(pos, angle, 0.055)
+        draw.RoundedBox(8, -110, -20, 220, 40, Color(14, 14, 32, 240))
+        local prompt = self.Duo and (self:GetNWBool("seat"..side) and "BUSY" or "P"..side) or "PLAY"
+        draw.SimpleText("[ " .. string.upper(input.LookupBinding("+use") or "E") .. " ]   "..prompt, "DermaLarge", 0, 0, Color(195,255,77), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+    cam.End3D2D()
+end
+
+local function openPlayer(cabinet, diagnostic)
+    if IsValid(frame) then
+        if not diagnostic and cabinet.Duo then attachDuo.leave(nil) end
+        if diagnostic then print("[GDream] Close the player with F8 and run gdream_check again.") end
+        return
+    end
+    frame = vgui.Create("DFrame")
+    frame:SetSize(ScrW(), ScrH())
+    frame:Center()
+    frame:SetTitle("")
+    frame:SetDraggable(false)
+    frame:ShowCloseButton(false)
+    frame:DockPadding(0, 42, 0, 0)
+    frame:MakePopup()
+    frame.Paint = function(_, w, h)
+        surface.SetDrawColor(14,14,28)
+        surface.DrawRect(0,0,w,h)
+        draw.SimpleText("GDream", "DermaDefaultBold", 14,21,Color(195,255,77),TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+    end
+    local browser = vgui.Create("DHTML",frame)
+    browser:Dock(FILL)
+    browser:SetAllowLua(false)
+    browser:SetKeyboardInputEnabled(true)
+    local bridgeReady,keyDown,closeButton
+    local dual = not diagnostic and cabinet.Duo
+    if dual then
+        frame.OnRemove = function() attachDuo.leave(browser) end
+    end
+    browser.OnDocumentReady = function(panel)
+        bridgeReady = true
+        attachLibrary(panel)
+        -- Only the local reveal/viewer can borrow the title strip. F8 still works.
+        panel:AddFunction("gdream", "immersive", function(active)
+            if type(active) ~= "boolean" or not IsValid(panel) or not IsValid(closeButton) then return end
+            local owner = panel:GetParent()
+            if not IsValid(owner) then return end
+            closeButton:SetVisible(not active)
+            owner:DockPadding(0, active and 0 or 42, 0, 0)
+            owner:InvalidateLayout(true)
+        end)
+        if not diagnostic then
+            attachScores(panel,dual)
+            attachRecruit(panel)
+            if dual then attachDuo.bind(panel) end
+            return
+        end
+        print("[GDream] DHTML ready")
+        panel:AddFunction("gdream", "result", function(name, ok, count)
+            if name ~= "WebAudio" and name ~= "Chart" and name ~= "Catalog" then return end
+            print("[GDream] " .. name .. (ok and " OK " or " FAIL ") .. tostring(tonumber(count) or ""))
+        end)
+        panel:QueueJavascript([[
+          (function(){
+            try {
+              var Audio=window.OfflineAudioContext||window.webkitOfflineAudioContext;
+              var sample=new StrikeSounds(new Audio(1,4800,48000)).clips.tap;
+              gdream.result("WebAudio",sample.duration>0,sample.length);
+            } catch(e){gdream.result("WebAudio",false,0)}
+            try {
+              var test=parseChart([{type:"BPM",beat:0,bpm:120},{type:"Single",beat:1,lane:0}]);
+              gdream.result("Chart",test.notes.length>0,test.notes.length);
+            } catch(e){gdream.result("Chart",false,0)}
+            var attempts=0;
+            var check=setInterval(function(){
+              var count=typeof songs==="undefined"?0:songs.filter(function(s){return typeof s.id==="number"&&s.id>0}).length;
+              if(count || ++attempts>=130){
+                clearInterval(check);
+                gdream.result("Catalog",count>0,count);
+              }
+            },500);
+          })();
+        ]])
+    end
+    browser:SetHTML(playerPage)
+    browser:RequestFocus()
+    local function button(x,w,title,action)
+        local btn=vgui.Create("DButton",frame)
+        btn:SetPos(x,6)
+        btn:SetSize(w,30)
+        btn:SetText(title)
+        btn.DoClick=action
+        return btn
+    end
+    closeButton = button(ScrW()-108,100,"关闭  F8",function() frame:Close() end)
+    frame.Think=function(self)
+        if (not diagnostic and (not IsValid(cabinet) or not LocalPlayer():Alive())) or input.IsKeyDown(KEY_F8) then
+            self:Close()
+            return
+        end
+        if not bridgeReady or not IsValid(browser) then return end
+        if not keyDown then
+            keyDown={}
+            for key in pairs(polledKeys) do keyDown[key]=input.IsKeyDown(key) end
+            return
+        end
+        local shift=input.IsKeyDown(KEY_LSHIFT) or input.IsKeyDown(KEY_RSHIFT)
+        for key,code in pairs(polledKeys) do
+            local down=input.IsKeyDown(key)
+            if down~=keyDown[key] then
+                keyDown[key]=down
+                browser:QueueJavascript(string.format(
+                    "window.gdreamKey&&window.gdreamKey('%s',%s,%s)",
+                    code,down and "true" or "false",shift and "true" or "false"))
+            end
+        end
+    end
+end
+
+net.Receive(channel, function()
+    local cabinet = net.ReadEntity()
+    if IsValid(cabinet) then openPlayer(cabinet, false) end
+end)
+
+concommand.Add("gdream_check", function()
+    local model = "models/gdream/cabinet.mdl"
+    print("[GDream] Model " .. (util.IsValidModel(model) and "OK" or "FAIL"))
+    print("[GDream] Entity " .. (scripted_ents.GetStored("gdream_cabinet") and "OK" or "FAIL"))
+    print("[GDream] Ranking channel " .. (util.NetworkStringToID("gdream_scores_v1") ~= 0 and "OK" or "FAIL"))
+    local art = file.Exists("materials/cards/1_normal.webp","GAME") and file.Exists("materials/cards/3_after_training.webp","GAME")
+    print("[GDream] Card art " .. (art and "OK" or "FAIL"))
+    local cardData=file.Read("materials/cards/1_normal.webp","GAME")
+    print("[GDream] Card read " .. (cardData and #cardData or "FAIL"))
+    openPlayer(nil, true)
+end)

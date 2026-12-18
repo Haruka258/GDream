@@ -1,0 +1,761 @@
+"use strict";
+// This JSON block is also embedded into the Lua addon by cabinet/bundle.py.
+// Entries are [default, minimum, maximum, label, decimal places].
+const recruitSpec={
+  "fields":{
+    "region":[3,0,4,"Bestdori 区服"],
+    "gacha":[1762,1,9999999,"Bestdori 卡池 ID"],
+    "native":[1,0,1,"星级概率来源"],
+    "up":[100,1,10000,"UP 卡权重 %（100 原值）"],
+    "enabled":[1,0,1,"开放招募与兑换"],
+    "single":[100,1,1000000,"单抽星石"],
+    "ten":[900,1,10000000,"十连星石"],
+    "p5":[3,0,100,"五星概率 %",2],
+    "p4":[8.5,0,100,"四星概率 %",2],
+    "p3":[20,0,100,"三星概率 %",2],
+    "floor":[3,2,5,"十连最低星级（2 关闭）"],
+    "pity":[60,0,10000,"五星保底抽数（0 关闭）"],
+    "dup2":[1,0,10000,"二星重复券"],
+    "dup3":[5,0,10000,"三星重复券"],
+    "dup4":[20,0,10000,"四星重复券"],
+    "dup5":[100,0,10000,"五星重复券"],
+    "exchange":[300,0,100000,"自选五星用券（0 关闭）"],
+    "announce":[1,0,1,"五星全服播报"]
+  }
+};
+
+(()=>{
+  const {fields}=recruitSpec;
+  const local=!window.gdreamFetch;
+  const now=()=>Math.floor(Date.now()/1000);
+  const rates=r=>[10000- Math.round((r.p3+r.p4+r.p5)*100),...[r.p3,r.p4,r.p5].map(v=>Math.round(v*100))];
+  const validate=r=>{
+    for(const [k,[,lo,hi,name,d]] of Object.entries(fields)){
+      const n=r[k], scale=d?100:1;
+      if(!Number.isFinite(n)||n<lo||n>hi||Math.round(n*scale)/scale!==n)
+        return name+' 需在 '+lo+'～'+hi+' 之间，'+(d?'最多两位小数':'只允许整数');
+    }
+    return rates(r)[0]<0?'三星、四星、五星概率之和不能超过 100%':'';
+  };
+  const settings=raw=>Object.fromEntries(Object.entries(fields).map(([k,f])=>[k,raw&&k in raw?raw[k]:f[0]]));
+  // Browser-only sandbox. No import path exists from here into the Lua service.
+  function sandbox(req,snapshot,loadError){
+    const w=energy.localAccount(),time=now();
+    const saved=JSON.parse(localStorage.getItem(energy.key)||'null')||{energy:w.energy,stars:0,anchor:time};
+    const a=saved.album||{rev:0,total:0,tickets:0,logs:[]};
+    const r=settings(saved.drawRules),version=saved.drawVersion||0;
+    const best=a.best||(a.best={});
+    let pool=null;
+    if(req.op==='view'&&snapshot&&snapshot.id===r.gacha&&snapshot.region===r.region){
+      saved.bestPool=snapshot;
+      localStorage.setItem(energy.key,JSON.stringify(saved));
+    }
+    if(saved.bestPool&&saved.bestPool.id===r.gacha&&saved.bestPool.region===r.region){
+      try{pool=bestPools.build(saved.bestPool,r,rates(r))}
+      catch(e){loadError=e.message}
+    }
+    const out={account:a,wallet:w,rules:r,version,bd:pool&&pool.meta};
+    const fail=error=>({...out,error});
+    if(req.op==='view')return pool?out:fail(loadError||'network');
+    if(req.op==='collection')return {...out,collection:bestPools.collection(best,pool,req)};
+    if(req.op==='history'){
+      const rows=a.logs.filter(x=>x.gacha&&x.rev<req.before);
+      return {...out,history:rows.slice(0,8),more:rows.length>8};
+    }
+    if(req.version!==version)return fail('stale');
+    if(req.op==='save'){
+      if(validate(req.rules))return fail('invalid');
+      const keep=snapshot||saved.bestPool;
+      bestPools.build(keep,req.rules,rates(req.rules));
+      localStorage.setItem(energy.key,JSON.stringify({...saved,bestPool:keep,drawRules:req.rules,drawVersion:version+1}));
+      return sandbox({op:'view'});
+    }
+    if(!r.enabled)return fail('disabled');
+    if(!pool||req.rev!==a.rev||req.gacha!==r.gacha)return fail('stale');
+    const rec={time,gacha:r.gacha,region:r.region,items:[],price:0,vouchers:0,rev:a.rev+1,version};
+    if(req.op==='exchange'){
+      if(!r.exchange||a.tickets<r.exchange)return fail('tickets');
+      if(best['b'+req.card]||!pool.entries.some(x=>x.id===req.card&&x.star===5))return fail('invalid');
+      best['b'+req.card]=[5,1];
+      rec.vouchers=-r.exchange;
+      rec.items.push({id:req.card,star:5});
+    }else{
+      rec.price=req.count===10?r.ten:r.single;
+      if(w.stars<rec.price)return fail('low');
+      let highest=0;
+      for(let i=1;i<=req.count;i++){
+        const min=i===10&&highest<r.floor?r.floor:2;
+        const misses=a.bdMisses||0;
+        const {id,star,up}=pool.pick(pool.meta.five&&r.pity&&misses+1>=r.pity?5:min);
+        if(pool.meta.five)a.bdMisses=star===5?0:misses+1;
+        highest=Math.max(highest,star);
+        const key='b'+id,old=best[key],dup=old?r['dup'+star]:undefined;
+        best[key]=[star,(old?old[1]:0)+1];
+        rec.items.push({id,star,up,dup});
+        rec.vouchers+=dup||0;
+      }
+      a.total+=req.count;
+    }
+    a.rev++;a.tickets+=rec.vouchers;
+    rec.balance=w.stars-=rec.price;
+    a.logs.unshift(rec);a.logs.length=Math.min(100,a.logs.length);
+    localStorage.setItem(energy.key,JSON.stringify({...saved,stars:w.stars,album:a}));
+    return {...out,receipt:rec};
+  }
+
+  const dialog=el('div','',document.body);
+  dialog.id='recruitDialog';dialog.hidden=true;
+  dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');
+  dialog.setAttribute('aria-label','招募中心');
+  dialog.innerHTML=`
+    <div class="rc-shell">
+      <div class="rc-head"><div><b>GDREAM　/　SCOUT</b><h2>招募中心</h2></div>
+      <div id="rcFunds"></div><button id="rcClose">返回</button></div>
+      <div class="rc-nav">
+        <button data-tab="pool">卡池</button><button data-tab="album">我的图鉴</button>
+        <button data-tab="history">招募记录</button><button data-tab="rules">规则设置</button>
+      </div>
+      <div id="rcNote" role="status"></div>
+      <div id="rcBody"></div>
+    </div>`;
+  const body=$('rcBody'),note=$('rcNote');
+  const errors={network:'Bestdori 请求失败，请检查网络后重试',unsupported:'该区服缺少完整权重，请更换区服或卡池',
+    busy:'服务器正在更新卡池，请稍后再试',missing:'此池缺少指定星级，请检查自定义概率和十连保底',
+    admin:'仅服主和超级管理员可以修改',invalid:'参数无效，请检查规则和卡片状态',stale:'规则、卡池或存档有更新，已刷新，请重新确认',
+    tickets:'兑换券不足',disabled:'招募与兑换已关闭',low:'星石不足，请先演奏获取星石',db:'存档不可用，请稍后刷新记录',
+    cabinet:'请靠近机台重新进入',identity:'无法确认 Steam 身份',timeout:'未收到服务器回执，请先查看招募记录再操作'};
+  let data,tab,pending,timer,serial=Math.floor(Math.random()*1e9);
+  const cursors=[];
+  let book='owned',bdStar=0,bdPage=1;
+  const regionName=r=>bestPools.regions[r.region]+' #'+r.gacha;
+  const streak=()=>data.account.bdMisses||0;
+  const button=(parent,name,id,fn)=>{
+    const e=el('button',name,parent);if(id)e.id=id;e.onclick=fn;return e;
+  };
+  const box=(parent,cls,text='')=>{const e=el('div',text,parent);e.className=cls;return e};
+  const date=t=>new Date(t*1000).toLocaleString('zh-CN',{hour12:false});
+  const viewer=el('div','',document.body);
+  viewer.id='rcViewer';viewer.hidden=true;
+  viewer.setAttribute('role','dialog');
+  viewer.setAttribute('aria-modal','true');
+  viewer.setAttribute('aria-label','全屏卡面');
+  viewer.innerHTML=`
+    <img id="rcViewerImage" alt="" draggable="false" hidden>
+    <div id="rcViewerStatus" role="status"></div>
+    <div class="rc-viewer-head"><div><b id="rcViewerTitle"></b><small id="rcViewerMeta"></small></div>
+      <button id="rcViewerClose">关闭　×</button></div>
+    <div id="rcViewerTabs"></div>`;
+  const viewerMeta=$('rcViewerMeta'),viewerTabs=$('rcViewerTabs'),viewerImage=$('rcViewerImage'),status=$('rcViewerStatus');
+  let viewerToken=0,previousFocus;
+  const cardArtCache=new Map();
+  function immersive(active){
+    document.body.classList.toggle('rc-immersive',active);
+    if(window.gdream&&typeof window.gdream.immersive==='function')window.gdream.immersive(active);
+  }
+  function closeViewer(){
+    if(viewer.hidden)return;
+    viewer.hidden=true;viewerImage.removeAttribute('src');viewerToken++;
+    immersive(false);
+    if(!dialog.hidden&&previousFocus&&previousFocus.isConnected)previousFocus.focus({preventScroll:true});
+  }
+  // A DUO invitation supersedes either overlay, even midway through a reveal.
+  window.gdreamCloseCardViewer=()=>{closeViewer();stopShow()};
+  $('rcViewerClose').onclick=closeViewer;
+  viewer.onclick=e=>{
+    if(!viewerImage.hidden&&(e.target===viewerImage||e.target===viewer))viewer.classList.toggle('clean');
+  };
+  function loadCardArt(id,variant){
+    const key=id+'_'+variant;
+    if(cardArtCache.has(key))return cardArtCache.get(key);
+    const promise=(async()=>{
+      if(window.gdreamFetch){
+        try{
+          const response=await window.gdreamFetch('local/cards/'+key+'.webp');
+          if(!response.ok)return null;
+          const bytes=new Uint8Array(await response.arrayBuffer());
+          let binary='';
+          for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+          return 'data:image/webp;base64,'+btoa(binary);
+        }catch(e){return null}
+      }
+      try{
+        return await new Promise((resolve,reject)=>{
+          const image=new Image();
+          image.onload=()=>resolve(image.src);
+          image.onerror=()=>reject(Error('missing'));
+          image.src='gdream_arcade/materials/cards/'+key+'.webp';
+        });
+      }catch(e){return null}
+    })();
+    cardArtCache.set(key,promise);
+    return promise;
+  }
+  async function primaryArt(id,star){
+    const url=await loadCardArt(id,'normal');
+    return !url&&star>=3?loadCardArt(id,'after_training'):url;
+  }
+  async function applyCardArt(tile,id,star){
+    const url=await primaryArt(id,star);
+    if(!url)return;
+    tile.style.backgroundImage='url("'+url+'")';
+    tile.classList.add('has-art');
+  }
+  function openCardViewer(id,star){
+    const token=++viewerToken;
+    previousFocus=document.activeElement;
+    viewer.classList.remove('clean');
+    viewer.hidden=false;immersive(true);
+    $('rcViewerClose').focus();
+    viewerMeta.textContent='#'+id+'　'+'★'.repeat(star);
+    status.textContent='载入卡面…';
+    viewerImage.onerror=()=>{
+      if(token!==viewerToken)return;
+      viewerImage.hidden=true;status.textContent='卡面读取失败';
+    };
+    viewerTabs.textContent='';viewerImage.hidden=true;
+    // Replace the name node so an earlier metadata request cannot rename this card.
+    const oldTitle=$('rcViewerTitle'),title=oldTitle.cloneNode(false);
+    oldTitle.replaceWith(title);
+    bestPools.describe(title,id,data.rules.region);
+    Promise.all([loadCardArt(id,'normal'),star>=3?loadCardArt(id,'after_training'):null]).then(urls=>{
+      if(token!==viewerToken)return;
+      status.textContent='卡面未收录';
+      urls.forEach((url,i)=>{
+        if(!url)return;
+        const label=i?'特训后':'特训前';
+        const b=button(viewerTabs,label,'',()=>{
+          viewerImage.alt='#'+id+' '+label;
+          viewerImage.src=url;viewerImage.hidden=false;
+          status.textContent='';
+          [...viewerTabs.children].forEach(x=>{
+            x.classList.toggle('on',x===b);x.setAttribute('aria-pressed',String(x===b));
+          });
+        });
+        b.dataset.variant=i?'after_training':'normal';
+        if(viewerTabs.children.length===1)b.click();
+      });
+    });
+  }
+  function card(parent,item,tag){
+    const {id,star}=item;
+    const tile=box(parent,'rc-card bd-card star'+star);
+    tile.dataset.id=id;tile.dataset.star=star;
+    tile.style.setProperty('--hue',(id*137)%360);
+    box(tile,'bd-record','✦');
+    el('em',(item.up?'UP　':'')+'#'+id,tile);
+    if(tag)el('small',tag,tile);
+    el('b','★'.repeat(star),tile);
+    bestPools.describe(el('div','',tile),id,data.rules.region,true);
+    applyCardArt(tile,id,star);
+    tile.tabIndex=0;
+    tile.onkeydown=e=>{if(e.target===tile&&e.key==='Enter')tile.click()};
+    tile.onclick=e=>{if(e.target.closest('button'))return;tile.focus({preventScroll:true});openCardViewer(id,star)};
+    return tile;
+  }
+  function showPool(){
+    const {rules:r,wallet:w}=data;
+    if(!data.bd){
+      el('p',regionName(r)+' 暂未加载，可重试或在规则设置中检查卡池。',body);
+      button(body,'重新加载卡池','rcReload',()=>open('pool'));
+      return;
+    }
+    const bd=data.bd;
+    const banner=box(body,'rc-banner bd-banner');
+    const info=box(banner,'bd-info');
+    el('b','BESTDORI　/　'+regionName(r),info);
+    el('h2',bd.name,info);
+    el('p',bd.count+' 张卡　·　UP '+bd.up+' 张　·　UP 权重 '+r.up+'%',info);
+    el('small',(r.native?'卡池基础概率':'自定义星级概率')+'　·　GDream 独立保底',info);
+    button(info,'查看卡池与单卡概率','rcPoolList',()=>openBook('current'));
+    const record=box(banner,'bd-record','✦');
+    loadBanner(r.gacha,banner,record);
+    const ratesRow=box(body,'rc-odds');
+    bd.rates.forEach((v,i)=>el('span',(i+2)+'★　'+v+'%',ratesRow).className='star'+(i+2));
+    const progress=box(body,'rc-progress');
+    const meta=box(progress,'rc-between');
+    const frozen=!bd.five;
+    el('div',frozen?'本池无五星，五星保底暂停':r.pity?'最多再抽 '+Math.max(1,r.pity-streak())+' 次必得五星':'五星保底已关闭',meta);
+    el('small',r.floor>2?'十连至少一张 '+r.floor+'★ 及以上':'十连保底已关闭',meta);
+    if(r.pity&&!frozen)box(box(progress,'rc-track'),'rc-fill').style.width=Math.min(100,streak()*100/r.pity)+'%';
+    const actions=box(body,'rc-actions');
+    for(const n of [1,10]){
+      const price=n===1?r.single:r.ten;
+      const b=button(actions,(n===1?'单抽':'十连')+'　★ '+price,'rcDraw'+n,()=>confirmCost(n,price));
+      if(n===10)b.className='primary';
+      b.disabled=!r.enabled||w.stars<price;
+    }
+    el('p',!r.enabled?'当前已关闭招募与兑换':w.stars<Math.min(r.single,r.ten)?'星石不足。选曲时消耗体力，完成演奏即可获得星石。':
+      '重复卡自动转换为兑换券，可在图鉴自选未收集的五星卡。',body);
+  }
+  function confirmCost(n,price,id){
+    if(pending||$('rcConfirm'))return;
+    const area=box(body,'rc-check');
+    const q=box(area,'rc-confirm');
+    el('b',regionName(data.rules)+' · '+data.bd.name,q);
+    el('h2',n?'消耗 '+price+' 星石招募 '+n+' 次？':'使用 '+price+' 张券兑换五星「#'+id+'」？',q);
+    el('p',n?'星石余额　'+data.wallet.stars+' → '+(data.wallet.stars-price):'兑换不会改变五星保底进度。',q);
+    button(q,'取消','rcCancel',()=>area.remove());
+    $('rcCancel').focus();
+    button(q,'确认','rcConfirm',()=>{
+      area.remove();
+      if(cfg.sfxEnabled){enableAudio().catch(()=>{});fiveShow.preload()}
+      requestDraw(n?{op:'roll',count:n}:{op:'exchange',card:id});
+    }).className='primary';
+  }
+  // Playback consumes the settled receipt only. No draw, RNG or wallet writes.
+  let show;
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+  function stopShow(){
+    if(!show)return;
+    if(show.cancel)show.cancel();
+    show.music.stop();
+    show.timers.forEach(clearTimeout);
+    show.root.remove();show=null;immersive(false);fiveShow.syncMenu();
+    if(!dialog.hidden&&$('rcReplay'))$('rcReplay').focus({preventScroll:true});
+  }
+  function playShow(rec,top){
+    if(show||dialog.hidden)return;
+    const root=box(document.body,'sc-show star'+top);
+    root.id='rcShow';root.setAttribute('role','dialog');root.setAttribute('aria-modal','true');
+    root.setAttribute('aria-label','招募演出');
+    const timers=new Set(),items=rec.items;
+    let index=-1,auto=true,advance,finishAt=0;
+    function later(fn,ms){
+      const t=setTimeout(()=>{timers.delete(t);fn()},ms);
+      timers.add(t);return t;
+    }
+    function cue(clip,delay){
+      later(()=>{if(cfg.sfxEnabled&&sounds)sounds.play(clip,0,cfg.sfx)},delay);
+    }
+    immersive(true);
+    const rig=box(root,'sc-rig');
+    rig.setAttribute('aria-hidden','true');
+    for(let i=0;i<6;i++){
+      const beam=box(rig,'sc-beam');
+      beam.style.left=(7+i*17)+'%';
+      beam.style.animationDelay=(-i*.59)+'s';
+    }
+    for(const side of ['left','right'])box(rig,'sc-stack '+side);
+    box(rig,'sc-deck','★');
+    const crowd=box(rig,'sc-crowd');
+    for(let i=0;i<56;i++){
+      const glow=box(crowd,'sc-stick');
+      glow.style.height=(3+i*31%9)+'vh';
+      glow.style.animationDelay=(-i*.39)+'s';
+    }
+    const scene=box(root,'sc-scene');
+    const hud=box(root,'sc-hud');
+    const count=box(hud,'sc-count');
+    const mode=button(hud,'自动播放','rcAuto',()=>{
+      auto=!auto;syncAuto();
+      mode.textContent=auto?'自动播放':'手动继续';
+      nextButton.focus({preventScroll:true});
+    });
+    button(hud,'跳过演出  »','rcSkip',stopShow);
+    const progress=box(root,'sc-progress');
+    const ticks=items.map(()=>box(progress,''));
+    const nextButton=button(root,'','rcNext',next);
+    nextButton.className='sc-next';
+    function syncAuto(){
+      mode.setAttribute('aria-pressed',String(auto));
+      clearTimeout(advance);timers.delete(advance);
+      if(auto&&finishAt!==Infinity){
+        const delay=finishAt?Math.max(900,finishAt-performance.now()):index<0?1600:2200;
+        advance=later(root.dataset.phase==='opening'?show.tear:next,delay);
+      }
+    }
+    function intro(){
+      root.dataset.phase='opening';
+      count.textContent='GDREAM  /  LIVE';
+      const ticket=box(scene,top===5?'sc-ticket':'sc-ticket sc-white');
+      const pass=box(ticket,'sc-pass');
+      const time='OPEN　17:00　 START　18:00';
+      for(const [cls,text] of [['host','LIVE HOUSE CiRCLE presents'],
+          ['logo','GiRLS BAND PARTY!'],['venue','at LIVE HOUSE CiRCLE']]){
+        box(pass,'sc-'+cls,text);
+      }
+      box(pass,'sc-row','★ ★ ★ ★ ★ ★ ★ ★');
+      box(pass,'sc-time',time);
+      const stub=box(ticket,'sc-stub');
+      for(const line of pass.children){
+        if(line.className==='sc-row')break;
+        stub.append(line.cloneNode(true));
+      }
+      box(stub,'sc-arrow','→');
+      box(stub,'sc-time',time);
+      box(stub,'sc-seat','ALL STANDING');
+      box(scene,'sc-cut','TOUCH TO CUT');
+      nextButton.textContent='直接揭晓　›';
+      function tear(){
+        if(root.dataset.phase!=='opening')return;
+        root.dataset.phase='cut';
+        cue('flick',0);cue('head',520);cue('tail',1140);
+        finishAt=performance.now()+1850;
+        syncAuto();
+      }
+      root.onclick=e=>{
+        if(!e.target.closest('button')){
+          if(root.dataset.phase==='opening')tear();else next();
+        }
+      };
+      cue('head',0);
+      show.tear=tear;
+      syncAuto();
+    }
+    function next(){
+      if(show.cancel){show.cancel();show.cancel=null}
+      finishAt=0;
+      timers.forEach(clearTimeout);timers.clear();
+      if(++index>=items.length){stopShow();return}
+      const item=items[index],{id,star}=item;
+      show.music.duck(false);
+
+      root.dataset.phase='reveal';root.className='sc-show star'+star;
+      count.textContent='LIVE  /  '+String(index+1).padStart(2,'0')+'  /  '+String(items.length).padStart(2,'0');
+      ticks[index].className='star'+star;
+      scene.textContent='';
+      const shot=box(scene,'sc-shot');
+      shot.dataset.id=id;
+      nextButton.textContent=index===items.length-1?'查看结果　›':'下一张　›';
+      if(star===5&&!reduced.matches&&typeof fiveShow!=='undefined'){
+        finishAt=Infinity;
+        root.dataset.phase='loading';
+        show.cancel=fiveShow.start(shot,item,rec.region,primaryArt(id,star),(duration,speechMs)=>{
+          if(speechMs){
+            show.music.duck(true);
+            later(()=>show.music.duck(false),speechMs);
+          }
+          root.dataset.phase='five';
+          finishAt=performance.now()+duration;
+          syncAuto();
+        },()=>{
+          root.dataset.phase='reveal';finishAt=0;shot.textContent='';
+          standard(shot,item);
+        });
+        syncAuto();
+      }else standard(shot,item);
+    }
+    function standard(shot,item){
+      const {id,star}=item,rare=star>=3;
+      let lead=0;
+      if(rare&&!reduced.matches){
+        const gate=box(shot,'sc-gate');
+        const caption=box(gate,'sc-line');
+        for(let i=0;i<24;i++){
+          const dust=box(gate,'sc-dust','✦');
+          dust.style.cssText='left:'+i*37%100+'%;top:'+i*53%100+'%;animation-delay:-'+i*.19+'s';
+        }
+        finishAt=Infinity;syncAuto();
+        show.cancel=fiveShow.dialogue(item,caption,ms=>{
+          show.music.duck(true);
+          later(()=>show.music.duck(false),ms);
+          lead=ms;
+          gate.style.setProperty('--lead',ms+'ms');
+          gate.classList.add('playing');
+          finishAt=performance.now()+ms+3000;
+          reveal();
+        });
+      }else reveal();
+      function reveal(){
+        shot.style.setProperty('--lead',lead+'ms');
+        const cardFrame=box(shot,'sc-frame');
+        const art=box(cardFrame,'sc-art');
+        box(art,'bd-record','✦');
+        primaryArt(id,star).then(url=>{
+          if(!art.isConnected)return;
+          if(!url){box(art,'sc-missing','卡面未收录');return}
+          const image=el('img','',art);
+          image.alt='#'+id;image.src=url;
+        });
+        const sparks=box(shot,'sc-sparks');
+        for(let i=0;i<(rare?32:12);i++){
+          const spark=box(sparks,'','✦');
+          spark.style.cssText='left:'+((i*37+7)%100)+'%;top:'+((i*47+3)%98)+'%;animation-delay:'+(i%9)*.105+'s';
+        }
+        const info=box(shot,'sc-info');
+        const stars=box(info,'sc-stars');
+        for(let j=0;j<star;j++){
+          box(stars,'','★').style.animationDelay=(lead+810+j*210)+'ms';
+          cue(j===star-1?(star===5?'fever':rare?'tail':'head'):'mid',lead+810+j*210);
+        }
+        const name=box(info,'sc-name');
+        name.textContent='#'+id;
+        bestPools.details(id,rec.region).then(meta=>{
+          if(!meta||!name.isConnected)return;
+          name.textContent='';
+          if(meta.prefix)el('small',meta.prefix,name);
+          name.append(meta.name||'#'+id);
+        });
+        box(info,'sc-tag',(item.dup===undefined?'NEW !':'兑换券 +'+item.dup)+(item.up?'　UP':'')+'　/　#'+id);
+        cue(rare?'flick':'tap',lead+60);
+        syncAuto();
+      }
+    }
+    show={root,timers,next,music:fiveShow.soundtrack()};
+    nextButton.focus({preventScroll:true});
+    if(top>=3&&!reduced.matches&&typeof fiveShow!=='undefined')fiveShow.warm(items);
+    intro();
+  }
+  function showReceipt(rec){
+    const top=Math.max(...rec.items.map(x=>x.star));
+    const stage=box(body,'rc-stage star'+top);
+    el('b',rec.price?'LIVE　/　招募完成':'EXCHANGE　/　兑换成功',stage);
+    const grid=box(stage,'rc-grid'+(rec.items.length===1?' rc-single':''));
+    rec.items.forEach(item=>card(grid,item,item.dup===undefined?'NEW':'券 +'+item.dup));
+    const total=box(stage,'rc-picks');
+    el('div',rec.price?'星石 −'+rec.price+'　·　兑换券 +'+rec.vouchers:'兑换券 '+rec.vouchers,total);
+    button(total,'重播演出','rcReplay',()=>playShow(rec,top));
+    const actions=box(stage,'rc-actions');
+    button(actions,'查看图鉴','rcOwned',()=>openBook('owned'));
+    button(actions,'返回卡池','rcAgain',()=>{tab='pool';render()}).className='primary';
+    if(!reduced.matches)playShow(rec,top);
+    else if(cfg.sfxEnabled&&sounds)sounds.play(top===5?'fever':top===4?'flick':'head',0,cfg.sfx);
+  }
+
+  function openBook(kind,page=1){
+    if(pending)return;
+    tab='album';book=kind;bdPage=page;
+    requestDraw({op:'collection',current:kind==='current',page,star:bdStar});
+  }
+  function showAlbum(){
+    const a=data.account,r=data.rules;
+    const nav=box(body,'rc-picks');
+    for(const [key,label] of [['owned','Bestdori 收藏'],['current','本期卡池']]){
+      if(key==='current'&&!data.bd)continue;
+      button(nav,label,'rcBook_'+key,()=>{bdStar=0;openBook(key)}).classList.toggle('on',book===key);
+    }
+    const tools=box(body,'rc-picks');
+    function select(id,values,value,change){
+      const s=el('select','',tools);s.id=id;
+      for(const [k,v] of values)el('option',v,s).value=k;
+      s.value=value;s.onchange=()=>change(+s.value);
+    }
+    const page=data.collection||{count:0},max=Math.max(1,Math.ceil(page.count/24));
+    el('b',page.count+' 张　·　'+bdPage+' / '+max,tools);
+    select('rcBdStar',[[0,'全部星级'],...[5,4,3,2].map(v=>[v,v+'★'])],bdStar,v=>{bdStar=v;openBook(book)});
+    button(tools,'上一页','bdPrev',()=>openBook(book,bdPage-1)).disabled=bdPage<=1;
+    button(tools,'下一页','bdNext',()=>openBook(book,bdPage+1)).disabled=bdPage>=max;
+    el('p',book==='current'?'单卡基础概率已计入 UP 权重，不含保底。'+(r.exchange?'可用 '+r.exchange+' 券自选本期未拥有的五星。':''):
+      '跨区服按卡牌 ID 收藏。换池后仍保留已获得的卡片。',body);
+    if(!page.count)el('p','暂无符合条件的卡片',body);
+    const grid=box(body,'rc-grid rc-album');
+    for(const item of Array.isArray(page.items)?page.items:[]){
+      const wrap=box(grid,'bd-entry');
+      const tile=card(wrap,item,item.n?'×'+item.n:'未获得');
+      if(!item.n)tile.classList.add('rc-locked');
+      bestPools.describe(el('p','',wrap),item.id,r.region);
+      if(book==='current'){
+        el('small',Number(item.chance.toPrecision(5))+'%',wrap);
+        if(!item.n&&item.star===5&&r.exchange){
+          button(tile,'兑换','bdRedeem'+item.id,()=>confirmCost(0,r.exchange,item.id)).disabled=!r.enabled||a.tickets<r.exchange;
+        }
+      }
+    }
+  }
+  function showHistory(){
+    const logs=Array.isArray(data.history)?data.history:[];
+    el('p','累计 '+data.account.total+' 抽　·　'+(local?'本地保留最近 100 条':'本服存档')+'　·　五星保底进度　'+streak(),body);
+    if(!logs.length)el('p','暂无记录',body);
+    for(const rec of logs){
+      const row=box(body,'rc-log');
+      const head=box(row,'rc-between');
+      el('b','#'+rec.rev+'　'+regionName(rec)+(rec.price?' · '+rec.items.length+' 抽':' · 自选兑换'),head);
+      el('small',date(rec.time),head);
+      const list=box(row,'rc-items');
+      for(const item of rec.items){
+        const s=item.star;
+        el('span',s+'★ #'+item.id+(item.dup===undefined?' ✦':''),list).className='star'+s;
+      }
+      el('small','星石 −'+rec.price+'　余额 '+rec.balance+'　兑换券 '+(rec.vouchers>=0?'+':'')+rec.vouchers,row);
+    }
+    const nav=box(body,'rc-picks');
+    if(cursors.length>1)button(nav,'更新的记录','rcNewer',()=>{cursors.pop();history()});
+    if(data.more&&logs.length)button(nav,'更早的记录','rcOlder',()=>history(logs[logs.length-1].rev));
+  }
+  function showRules(){
+    const can=data.wallet.admin;
+    el('p',local?'本地试玩规则，只保存在当前浏览器。':can?'保存后对全服立即生效，保留原有卡册和保底进度。':'本服招募规则，仅服主或超级管理员可修改。',body);
+    const form=box(body,'rc-fields');
+    const chooser=box(form,'bd-chooser');
+    const search=el('input','',chooser);search.id='bdSearch';search.placeholder='搜索名称或 ID，可选择历史卡池';
+    const select=el('select','',chooser);select.id='bdList';select.setAttribute('aria-label','Bestdori 招募目录');
+    const info=el('p','',chooser);
+    let browseStarted=false,seq=0;
+    async function inspect(){
+      const r=read(),token=++seq;
+      if(!Number.isInteger(r.gacha)||r.gacha<1||r.gacha>9999999)return;
+      info.textContent='读取区服数据…';
+      try{
+        const snap=await bestPools.load(r);
+        if(token!==seq)return;
+        info.textContent=snap.name+'　·　'+snap.entries.length+' 张　·　二至五星 '+snap.rates.join('% / ')+'%'+
+          (snap.entries[0][1]<5?'　·　无五星，保底暂停':'');
+      }catch(e){if(token===seq)info.textContent='该区服数据不完整或无法连接，请更换区服或卡池。'}
+    }
+    button(chooser,'预览该池','bdPreview',inspect);
+    const refresh=el('input','',el('label','保存时重新获取本期数据',chooser));refresh.type='checkbox';
+    const remaining=el('p','',body);
+    function read(){
+      const r={};
+      for(const k in fields){
+        const e=$('rc_'+k);
+        r[k]=e.type==='number'?e.valueAsNumber:+e.value;
+      }
+      return r;
+    }
+    function preview(){
+      const r=read(),error=validate(r);
+      const native=r.native;
+      for(const k of ['p5','p4','p3'])$('rc_'+k).parentElement.hidden=!!native;
+      chooser.hidden=!can;
+      if(!chooser.hidden&&!browseStarted){
+        browseStarted=true;
+        bestPools.browse({search,select,info,region:$('rc_region'),id:$('rc_gacha'),preview:inspect});
+      }
+      remaining.textContent=error||(native?'星级概率采用所选区服的卡池数据。':'二星概率自动补足至 100%　·　当前 '+rates(r)[0]/100+'%');
+      remaining.classList.toggle('rc-error',!!error);
+    }
+    for(const [k,[,min,max,label,d]] of Object.entries(fields)){
+      const row=el('label',label,form);
+      const choices=({region:bestPools.regions,native:['自定义','按卡池数据']})[k]||(max===1?['关','开']:null);
+      const e=el(choices?'select':'input','',row);
+      e.id='rc_'+k;e.disabled=!can;
+      if(choices)choices.forEach((name,i)=>el('option',name,e).value=i);
+      else Object.assign(e,{type:'number',step:d?.01:1,min,max});
+      e.value=data.rules[k];
+      e.oninput=()=>{
+        if(k==='gacha'||k==='region'){seq++;info.textContent='点击预览核对所选卡池。'}
+        preview();
+      };
+      if(k==='up')form.appendChild(chooser);
+    }
+    preview();
+    el('p','自定义概率最多两位小数。Bestdori 同星级按单卡权重抽取，UP 填 200 即将 UP 卡权重翻倍后重新分配。历史池持续开放到管理员换池。',body);
+    el('p','十连前九抽未达标时末抽按达标星级重新分配，权重全零则给最低可用达标星级。无五星池暂停五星保底。',body);
+    if(can){
+      const actions=box(body,'rc-actions');
+      button(actions,'填入默认值','rcReset',()=>{
+        const original=data.rules;data.rules=settings();body.textContent='';showRules();data.rules=original;
+      });
+      button(actions,local?'保存本地规则':'保存全服规则','rcSave',()=>{
+        const rules=read();
+        if(validate(rules)){preview();return}
+        requestDraw({op:'save',rules,refresh:refresh.checked});
+      }).className='primary';
+    }
+  }
+  function render(){
+    body.textContent='';note.textContent='';dialog.scrollTop=0;
+    const {account,wallet}=data;
+    $('rcFunds').textContent=(local?'本地试玩':'本服')+'　★ '+wallet.stars+' 星石　·　'+account.tickets+' 券';
+    dialog.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('on',b.dataset.tab===tab));
+    ({pool:showPool,album:showAlbum,history:showHistory,rules:showRules,result:()=>showReceipt(data.receipt)})[tab]();
+  }
+  function reply(id,out){
+    if(!pending||pending.id!==id)return;
+    const op=pending.op;
+    pending=null;clearTimeout(timer);
+    dialog.classList.remove('rc-busy');
+    if(out.wallet)energy.update(out.wallet);
+    if(dialog.hidden)return;
+    if(!out.account){
+      note.textContent=errors[out.error]||errors.db;
+      body.textContent='';
+      button(body,'重新查询','rcReload',()=>open('pool'));
+      return;
+    }
+    data=out;
+    if(out.receipt)tab='result';
+    if(out.error&&tab!=='rules')tab='pool';
+    render();
+    if(out.error)note.textContent=errors[out.error]||errors.db;
+    else if(op==='save')note.textContent=local?'本地规则已保存':'全服规则已保存';
+  }
+  window.gdreamRecruitReply=(id,raw)=>reply(id,JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(raw),c=>c.charCodeAt(0)))));
+  async function requestDraw(req){
+    if(pending)return;
+    if(data)Object.assign(req,{rev:data.account.rev,version:data.version,gacha:data.rules.gacha});
+    const id=++serial;
+    pending={op:req.op,id};
+    dialog.classList.add('rc-busy');note.textContent=local?'读取存档…':'等待服务器确认…';
+    if(local){
+      let result;
+      try{
+        let snap,loadError;
+        if(req.op==='save'||req.op==='view'){
+          const saved=JSON.parse(localStorage.getItem(energy.key)||'{}');
+          const r=req.rules||settings(saved.drawRules),cached=saved.bestPool;
+          if(req.refresh||!cached||cached.id!==r.gacha||cached.region!==r.region){
+            try{snap=await bestPools.load(r,req.refresh)}
+            catch(e){
+              loadError=e.message==='unsupported'?'unsupported':'network';
+              if(req.op==='save')throw Error(loadError);
+            }
+          }
+        }
+        result=sandbox(req,snap,loadError);
+      }catch(e){result={...data,error:errors[e.message]?e.message:'db'}}
+      reply(id,result);
+    }else{
+      timer=setTimeout(()=>reply(id,{error:'timeout'}),req.op==='save'||req.op==='view'?32000:8000);
+      window.gdream.recruit(id,JSON.stringify(req));
+    }
+  }
+  function history(value){
+    if(value)cursors.push(value);
+    requestDraw({op:'history',before:cursors[cursors.length-1]});
+  }
+  function open(next){
+    if(playing||loading||pending)return;
+    closeViewer();stopShow();
+    binding=-1;dialog.hidden=false;tab=next;
+    $('rcClose').focus();
+    body.textContent='';$('rcFunds').textContent='';
+    requestDraw({op:'view'});
+  }
+  dialog.querySelectorAll('[data-tab]').forEach(btn=>btn.onclick=()=>{
+    if(!data||pending||$('rcConfirm'))return;
+    tab=btn.dataset.tab;
+    if(tab==='history'){cursors.length=0;history(data.account.rev+1)}
+    else if(tab==='album'){bdStar=0;openBook('owned')}
+    else requestDraw({op:'view'});
+  });
+  $('rcClose').onclick=()=>{closeViewer();stopShow();dialog.hidden=true};
+  $('recruit').onclick=()=>open('pool');
+  $('openDrawRules').onclick=()=>open('rules');
+  window.gdreamRecruitReady=()=>{
+    $('recruit').hidden=$('openDrawRules').hidden=false;
+  };
+  if(local)window.gdreamRecruitReady();
+  document.addEventListener('keydown',e=>{
+    if(dialog.hidden)return;
+    if(show){
+      if(e.key==='Escape'){e.preventDefault();if(!e.repeat)stopShow();return}
+      if(e.code==='Space'||e.key==='ArrowRight'||(e.key==='Enter'&&document.activeElement===$('rcNext'))){
+        e.preventDefault();if(!e.repeat)show.next();return;
+      }
+      if(e.key!=='Tab')return;
+    }else if(!viewer.hidden){
+      if(e.key==='Escape'){closeViewer();e.preventDefault();return}
+      if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+        const b=e.key==='ArrowLeft'?viewerTabs.firstElementChild:viewerTabs.lastElementChild;
+        if(b)b.click();
+        e.preventDefault();return;
+      }
+      if(e.key!=='Tab')return;
+      viewer.classList.remove('clean');
+    }else if(e.key==='Escape'){
+      if($('rcCancel'))$('rcCancel').click();
+      else $('rcClose').click();
+      e.preventDefault();
+    }
+    if(e.key==='Tab'){
+      const root=show?show.root:!viewer.hidden?viewer:dialog.querySelector('.rc-check:not([hidden])')||dialog;
+      const focus=[...root.querySelectorAll('input:enabled,select:enabled,button:enabled,[tabindex="0"]')].filter(e=>e.getClientRects().length);
+      const i=focus.indexOf(document.activeElement);
+      if(i<0||e.shiftKey&&i===0||!e.shiftKey&&i===focus.length-1){
+        e.preventDefault();if(focus.length)focus[e.shiftKey?focus.length-1:0].focus();
+      }
+    }
+  });
+})();
