@@ -17,3 +17,5 @@ gdream_arcade/lua/gdream/offline.lua
 gdream_arcade/lua/gdream/recruit_page.lua
 gdream_arcade/lua/gdream/recruit_five.lua
 gdream_arcade/lua/gdream/recruit_spec.lua
+gdream_arcade/lua/gdream/offline_tail.lua
+gdream_arcade/lua/gdream/recruit_logic.lua

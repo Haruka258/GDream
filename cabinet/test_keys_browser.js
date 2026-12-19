@@ -9,7 +9,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
     page.on('pageerror',e=>{console.error(e);errors.push(e)});
     await page.setContent(require('./test_page')());
     await require('./test_page').loadTrack(page);
-    await page.click('#go');
+    await page.click('#go');await page.click('#preStart');
     await page.waitForSelector('canvas:visible');
     await page.evaluate(()=>window.gdreamKey('Space',true,false));
     assert.equal(await page.evaluate(()=>session.down.has(3)),true);

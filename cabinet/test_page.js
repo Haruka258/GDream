@@ -1,11 +1,11 @@
 // Reassemble the AddCSLuaFile payloads for the test browser.
-module.exports=()=>['offline','recruit_page','recruit_five'].map(name=>require('fs')
+module.exports=()=>['offline','offline_tail','recruit_page','recruit_logic','recruit_five'].map(name=>require('fs')
   .readFileSync('gdream_arcade/lua/gdream/'+name+'.lua','utf8')
   .split('[===[')[1].split(']===]')[0]).join('');
 
 // Isolate gameplay tests from external HTTP and codec availability.
-module.exports.loadTrack=async page=>{
-  await page.evaluate(async()=>{
+module.exports.loadTrack=async(page,{mockDecode=true}={})=>{
+  await page.evaluate(async mockDecode=>{
     const transport=async path=>{
       if(path.endsWith('bands/all.1.json'))return Response.json({});
       if(path.endsWith('songs/all.5.json'))return Response.json({1:{
@@ -18,8 +18,8 @@ module.exports.loadTrack=async page=>{
     };
     if(window.gdreamFetch)window.gdreamFetch=transport;
     else window.fetch=transport;
-    decodeSong=async()=>{await enableAudio();return ctx.createBuffer(1,ctx.sampleRate*35,ctx.sampleRate)};
+    if(mockDecode)decodeSong=async()=>{await enableAudio();return ctx.createBuffer(1,ctx.sampleRate*35,ctx.sampleRate)};
     await catalog();
-  });
+  },mockDecode);
   await page.waitForFunction(()=>song&&song.id===1&&chart&&chart.notes.length===112);
 };

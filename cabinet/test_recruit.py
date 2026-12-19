@@ -32,7 +32,7 @@ table.Copy=function(t) local r={} for k,v in pairs(t) do r[k]=v end return r end
 concommand={Add=function(k,f) config=f end}
 function ErrorNoHalt(err) problem=err end
 announcements=0
-function PrintMessage() announcements=announcements+1 end
+function PrintMessage(_,msg) lastMessage=msg; announcements=announcements+1 end
 function restart()
     ledger=include('gdream/sv_scores.lua')
     scoreReceiver=receiver
@@ -118,6 +118,8 @@ assert req('view')['account']==s['account'] and req('view')['wallet']['stars']==
 req('roll',gacha=1762,count=1,rev=2,version=2)
 s=req('roll',gacha=1762,count=1,rev=3,version=2)
 assert s['account']['bdMisses']==0 and s['receipt']['items'][0]['star']==5 and g.announcements==1
+assert "O'Neil <玩家> 1" in g.lastMessage and "「" in g.lastMessage
+assert "#"+str(s['receipt']['items'][0]['id']) not in g.lastMessage
 assert s['wallet']['stars']==2900
 g.restart()
 assert req("view")['account']==s['account'] and req("view")['rules']==rules
@@ -153,5 +155,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert logs['more'] and [r['rev'] for r in logs['history']]==list(range(19,4,-2))
     assert len(req('history',before=5)['history'])==4
     mock_gmod.db.close()
+lua.execute('who=player(13); ledger.enter(who,cab)')
+defaults=req("view")['rules']
+assert defaults['announceTemplate']=="[GDream] {玩家} 招募到了 ★★★★★ {卡名}"
+custom=dict(defaults,announceTemplate="★ {玩家} · {区服} / {卡池} · {数量}名 {卡名} · {星石}★")
+changed=req('save',version=2,rules=custom)
+assert changed['version']==3 and changed['rules']['announceTemplate']==custom['announceTemplate']
+assert req('save',version=3,rules=dict(custom,announceTemplate="坏字段 {玩家ID}"))['error']=='invalid'
+assert req('save',version=3,rules=dict(custom,announceTemplate="换行\n字段"))['error']=='invalid'
+assert req('save',version=3,rules=dict(custom,announceTemplate="字"*97))['error']=='invalid'
 print('PASS: reopen server database, recover leaderboard, stars, draw log and album')
 print('PASS: decimal precision, ACL, pool/price changes, replay, floor, pity, voucher exchange, rollback, persistence, Steam isolation')

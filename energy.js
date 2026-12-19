@@ -117,6 +117,10 @@ const energy=(()=>{
   setInterval(render,1000);
   return {
     update,render,settings,reply,localAccount,key,
+    restore(){
+      select.value=String(pending);
+      if(!select.value||select.selectedOptions[0].disabled)select.value='0';
+    },
     begin(){
       $('reward').hidden=true;
       pending=eligible()?+select.value:0;
@@ -127,7 +131,7 @@ const energy=(()=>{
       if(local&&pending&&s.hp>0&&s.total===s.notes.length){
         try{update(localAccount(pending,s.score),'reward')}catch(e){update({error:'db'},'reward')}
       }
-      pending=0;
+      if(s.hp>0&&s.total===s.notes.length)pending=0;
     }
   };
 })();

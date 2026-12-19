@@ -13,7 +13,8 @@ async function loadBanner(id,banner,record){
       const bytes=new Uint8Array(await res.arrayBuffer());
       let raw='';
       for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));
-      url='data:image/webp;base64,'+btoa(raw);
+      const mime=bytes[0]===0xff&&bytes[1]===0xd8?'image/jpeg':'image/webp';
+      url='data:'+mime+';base64,'+btoa(raw);
     }
     const img=new Image();
     img.alt='';img.className='bd-poster';

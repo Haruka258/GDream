@@ -21,7 +21,10 @@ const fiveShow=(()=>{
     const r=await (window.gdreamFetch?window.gdreamFetch('local/five/'+name):fetch(url));
     if(!r.ok)throw Error(name);
     if(audio)return ctx.decodeAudioData(await r.arrayBuffer());
-    const addr=URL.createObjectURL(await r.blob());
+    const bytes=new Uint8Array(await r.arrayBuffer());
+    const mime=bytes[0]===0xff&&bytes[1]===0xd8?'image/jpeg':
+      bytes[0]===0x89&&bytes[1]===0x50&&bytes[2]===0x4e&&bytes[3]===0x47?'image/png':'image/webp';
+    const addr=URL.createObjectURL(new Blob([bytes],{type:mime}));
     try{return await image(addr)}finally{URL.revokeObjectURL(addr)}
   }
   function asset(name){
@@ -67,7 +70,6 @@ const fiveShow=(()=>{
   }
   function warm(items){
     if(items.some(item=>item.star===5)){
-      if(cfg.sfxEnabled&&cfg.sfx&&ctx)asset('five.ogg');
       for(const name of ['opening.webp','badge.png','spark.png','shine.png'])asset(name);
     }
     for(const item of items)if(item.star>=3)line(item.id);
@@ -79,14 +81,19 @@ const fiveShow=(()=>{
     src.buffer=speech;level.gain.value=clamp(cfg.sfx/100);
     src.connect(level);level.connect(sounds.output);
     src.start(ctx.currentTime+delay,offset,length);
-    return ()=>{src.stop();src.disconnect();level.disconnect()};
+    let ended=false;
+    const stop=()=>{if(ended)return;ended=true;try{src.stop()}catch(e){}src.disconnect();level.disconnect()};
+    return stop;
   }
   function subtitle(c,meta,W,H){
     if(!meta.line)return;
     const size=Math.max(36,Math.min(60,W/21)),width=W*.86;
     c.font='700 '+size+'px "Microsoft YaHei",sans-serif';
     c.textAlign='center';c.textBaseline='middle';
-    const rows=[];
+    let rows=meta.rows;
+    if(!rows||meta.wrapWidth!==width||meta.wrapped!==meta.line){
+    meta.wrapWidth=width;meta.wrapped=meta.line;
+    rows=meta.rows=[];
     for(const raw of meta.line.split('\n')){
       let row='';
       for(const ch of raw.trim()){
@@ -94,6 +101,7 @@ const fiveShow=(()=>{
         row+=ch;
       }
       if(row)rows.push(row);
+    }
     }
     const gap=size*1.35;
     c.translate(W/2,H/2);
@@ -107,13 +115,27 @@ const fiveShow=(()=>{
     const W=1080*c.canvas.width/c.canvas.height,H=1080,Y=540;
 
     c.setTransform(c.canvas.height/H,0,0,c.canvas.height/H,0,0);
-    c.fillStyle='#050409';c.fillRect(0,0,W,H);
+    if(f<315){c.fillStyle='#050409';c.fillRect(0,0,W,H)}
     const label=(text,size,x,y,max,align='center')=>{
       c.fillStyle='#fff';c.textAlign=align;c.textBaseline='middle';
       c.font='900 '+size+'px "Microsoft YaHei",sans-serif';
       c.shadowBlur=8;c.shadowColor='#6d0c2a99';
       c.fillText(text,x,y,max);c.shadowBlur=0;
     };
+    if(f>=315){
+      // Cache the final crop at actual canvas resolution, not the animated zoom.
+      const layer=meta.still||(meta.still=document.createElement('canvas'));
+      const {width,height}=c.canvas;
+      if(!meta.cached||layer.width!==width||layer.height!==height){
+        layer.width=width;layer.height=height;
+        const g=layer.getContext('2d',{alpha:false});
+        const s=Math.max(width/art.width,height/art.height);
+        g.fillStyle='#050409';g.fillRect(0,0,width,height);
+        g.drawImage(art,(width-art.width*s)/2,(height-art.height*s)/2,art.width*s,art.height*s);
+        meta.cached=true;
+      }
+      c.save();c.resetTransform();c.drawImage(layer,0,0);c.restore();
+    }else{
     if(f<145){
       const i=Math.min(57,Math.floor(f/2));
       c.drawImage(bg,i%6*480,Math.floor(i/6)*270,480,270,0,0,W,H);
@@ -162,9 +184,10 @@ const fiveShow=(()=>{
       }
     }
     c.restore();
+    }
     if(f<300)return;
     c.save();c.globalCompositeOperation='screen';
-    for(let i=0;i<34;i++){
+    for(let i=0;i<(window.gdream?18:34);i++){
       const phase=(f/47+i*.371)%1,sz=(i%4+1)*20*Math.sin(phase*Math.PI);
       const x=W*((i*61%101)/100),y=(i*283%1160)-phase*95;
       c.globalAlpha=.86*Math.sin(phase*Math.PI);
@@ -220,9 +243,11 @@ const fiveShow=(()=>{
       if(stopped)return;
       cancel();onFail();
     }
-    const effect=cfg.sfxEnabled&&cfg.sfx&&ctx?Promise.race([asset('five.ogg'),deadline]):null;
     const images=['opening.webp','badge.png','spark.png','shine.png'].map(asset);
-    Promise.all([artURL.then(image),Promise.all(images),ready,effect]).then(([art,kit,clip,fx])=>{
+    // Load the supplied stinger in parallel, without making it a prerequisite
+    // for starting the animation. The reveal cue is over eleven seconds in.
+    const fanfareReady=cfg.sfxEnabled&&cfg.sfx&&ctx?asset('five.ogg'):Promise.resolve(null);
+    Promise.all([artURL.then(image),Promise.all(images),ready]).then(([art,kit,clip])=>{
       if(stopped||!shot.isConnected)return;
       if(kit.some(x=>!x))return fail();
       clearTimeout(timeout);
@@ -234,21 +259,25 @@ const fiveShow=(()=>{
       shot.appendChild(surface);
       let start=performance.now(),last=-1;
       const hold=clip?Math.max(0,clip.duration-3.85):0;
-      // The archive's standalone FX stem has a silent gap at the voice hold.
-      // Delay the reveal portion by the same amount as the canvas timeline.
       try{
         stops.push(music(clip));
-        if(fx&&hold){
-          stops.push(music(fx,0,0,3.7),music(fx,3.7+hold,3.7));
-        }else if(fx)stops.push(music(fx,0));
       }catch(e){/* keep the animation running without audio */}
+      let fanfarePlayed=false;
       function frame(){
         if(stopped||!shot.isConnected)return;
         const elapsed=(performance.now()-start)/1000;
         const t=elapsed-Math.min(hold,Math.max(0,elapsed-3.7));
         const n=Math.min(end-1,Math.floor(t*fps));
-        if(n!==last){
-          const scale=Math.min(1,1920/innerWidth,1080/innerHeight);
+        if(!fanfarePlayed&&last<343&&n>=343){
+          fanfarePlayed=true;
+          fanfareReady.then(fanfare=>{if(fanfare&&!stopped)stops.push(music(fanfare,0))});
+        }
+        // The middle of the opening uses one atlas tile per two frames.
+        if(n!==last&&!(n>12&&n<105&&n%2===1&&last===n-1&&info.lastLine===info.line)){
+          info.lastLine=info.line;
+          // Keep GMod's CEF canvas cheaper to composite; browser preview keeps
+          // full resolution. This only affects decorative reveal artwork.
+          const scale=Math.min(window.gdream?.72:1,1920/innerWidth,1080/innerHeight);
           const w=Math.round(innerWidth*scale),h=Math.round(innerHeight*scale);
           if(surface.width!==w||surface.height!==h){surface.width=w;surface.height=h}
           draw(c,n,art,info,item,kit);last=n;
@@ -279,14 +308,16 @@ const fiveShow=(()=>{
   }
   // Repeat lengths measured on the supplied audio decoded at 48 kHz.
   const repeats={'select.mp3':2633144,'pool.mp3':1385866,'result.mp3':1800000,'scout.ogg':1503237};
-  let menu,menuName,menuVolume;
+  let menu,menuName;
+  $('menuVolume').oninput=syncMenu;
   function syncMenu(){
-    const name=$('home').hidden||$('rcShow')||!ctx||!cfg.volume?null:
+    const value=$('prefs').hidden?cfg.menuVolume:+$('menuVolume').value;
+    const name=$('home').hidden||$('rcShow')||!ctx?null:
       !$('recruitDialog').hidden?($('rcReplay')?'result.mp3':'pool.mp3'):'select.mp3';
-    if(name===menuName&&menuVolume===cfg.volume)return;
+    if(name===menuName){if(menu)menu.adjust(value);return}
     if(menu)menu.stop();
-    menuName=name;menuVolume=cfg.volume;
-    menu=name?loop(name):null;
+    menuName=name;
+    menu=name?loop(name,value):null;
   }
   function unlock(){
     if($('home').hidden)return;
@@ -305,16 +336,16 @@ const fiveShow=(()=>{
     syncMenu();
     return loop('scout.ogg');
   }
-  function loop(name){
+  function loop(name,value=cfg.volume){
     let stopped=false,quiet=false,source,level,player;
-    const volume=clamp(cfg.volume/100);
+    let volume=clamp(value/100);
     function duck(on){
       quiet=on;
       const target=volume*(quiet ? .38 : 1);
       if(level)level.gain.setTargetAtTime(target,ctx.currentTime,.09);
       if(player)player.volume=target;
     }
-    if(volume&&ctx&&(name!=='scout.ogg'||cfg.sfxEnabled))asset(name).then(track=>{
+    if(ctx&&(name!=='scout.ogg'||(volume&&cfg.sfxEnabled)))asset(name).then(track=>{
       if(stopped||!track)return;
       if(typeof track==='string'){
         player=new Audio(track);player.loop=true;duck(quiet);
@@ -327,7 +358,7 @@ const fiveShow=(()=>{
       level=ctx.createGain();level.gain.value=volume*(quiet ? .38 : 1);
       source.connect(level);level.connect(ctx.destination);source.start();
     });
-    return {duck,stop(){
+    return {duck,adjust(v){volume=clamp(v/100);duck(quiet)},stop(){
       stopped=true;
       if(player)player.pause();
       if(source){source.stop();source.disconnect();level.disconnect()}

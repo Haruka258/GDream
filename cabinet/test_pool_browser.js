@@ -23,19 +23,51 @@ const {spawn}=require('child_process'),readline=require('readline');
         await p.exposeFunction('readBD',fixture);
         await p.exposeFunction('readBanner',name=>{
           assert(/^banner_gacha[1-9]\d{0,6}\.webp$/.test(name));
-          return fs.readFileSync(path.join('gdream_arcade/materials/banners',name)).toString('base64');
+          const jpg=path.join('GMPublisher/gdream_arcade/materials/banners',name.replace(/\.webp$/i,'.jpg'));
+          const source=fs.existsSync(jpg)?jpg:path.join('gdream_arcade/materials/banners',name);
+          return fs.readFileSync(source).toString('base64');
         });
-        await p.exposeFunction('readCard',name=>fs.readFileSync(path.join('gdream_arcade/materials/cards',name)).toString('base64'));
+        await p.exposeFunction('readCard',name=>{
+          const jpg=name.replace(/\.webp$/i,'.jpg');
+          const png=name.replace(/\.webp$/i,'.png');
+          const candidates=[
+            path.join('cabinet/build/qol/acceptance-20261218/hd-png-stage',png),
+            path.join('GMPublisher/gdream_cards_hd/materials/gdream/cards_hd',jpg),
+            path.join('GMPublisher/gdream_arcade/materials/cards',jpg),
+            path.join('gdream_arcade/materials/cards',name)
+          ];
+          const source=candidates.find(fs.existsSync);
+          assert(source,'missing card asset in all package layers: '+name);
+          return fs.readFileSync(source).toString('base64');
+        });
         await p.exposeFunction('readFive',name=>{
           assert(['opening.webp','shine.png','spark.png','badge.png','five.ogg','scout.ogg','select.mp3','pool.mp3','result.mp3'].includes(name));
+          if(name==='opening.webp'){
+            const png='GMPublisher/gdream_arcade/materials/gdream/five/opening.png';
+            if(fs.existsSync(png))return fs.readFileSync(png).toString('base64');
+          }
           const dir=/\.(ogg|mp3)$/.test(name)?'sound/gdream':'materials/gdream/five';
-          return fs.readFileSync(path.join('gdream_arcade',dir,name)).toString('base64');
+          const publisher=path.join('GMPublisher/gdream_arcade',dir,name);
+          const source=fs.existsSync(publisher)?publisher:path.join('gdream_arcade',dir,name);
+          return fs.readFileSync(source).toString('base64');
+        });
+        await p.exposeFunction('readHit',index=>{
+          const files=fs.readdirSync('cabinet/build/qol/acceptance-20261219-finalize')
+            .filter(n=>/^\d+\.mp3$/.test(n)).sort();
+          if(index===-1)return JSON.stringify(['tap.mp3','flick.mp3']);
+          const source=path.join('cabinet/build/qol/acceptance-20261219-finalize',files[index-1]);
+          return fs.readFileSync(source).toString('base64');
         });
         await p.setContent(require('./test_page')());
         await p.evaluate(()=>{
           window.gdream={recruit:sendDraw};
           window.gdreamFetch=async path=>{
             if(path.startsWith('local/banners/'))return new Response(Uint8Array.from(atob(await readBanner(path.slice(14))),c=>c.charCodeAt(0)));
+          if(path==='local/hitsounds')return JSON.parse(await readHit(-1));
+            if(/^local\/hitsounds\//.test(path)){
+              const bytes=Uint8Array.from(atob(await readHit(+path.split('/').pop())),c=>c.charCodeAt(0));
+              return new Response(bytes);
+            }
             if(path.startsWith('local/voice/')||/^api\/cards\/\d/.test(path))return new Response(null,{status:404});
             if(path.startsWith('local/five/'))return new Response(Uint8Array.from(atob(await readFive(path.slice(11))),c=>c.charCodeAt(0)));
             if(path.startsWith('local/cards/'))return new Response(Uint8Array.from(atob(await readCard(path.slice(12))),c=>c.charCodeAt(0)));
@@ -79,16 +111,59 @@ const {spawn}=require('child_process'),readline=require('readline');
         await p.waitForSelector('#rcPoolList');
         await p.waitForFunction(()=>document.querySelector('#rcNote').textContent==='');
       };
+      if(process.argv.includes('--picker')){
+        await click('#recruit');await p.waitForSelector('#rcDraw10');await click('[data-tab="rules"]');
+        const rows=p.locator('.bd-pool');
+        await p.waitForSelector('#bdList option:nth-child(2)',{state:'attached'});
+        await select('region',0);await p.fill('#bdSearch','2004');await p.selectOption('#bdList','2004');
+        assert.equal(await rows.count(),1);
+        assert.match(await rows.first().innerText(),/国服 #1762/);
+        const a=await p.locator('#bdAdd').boundingBox(),b=await p.locator('#bdList').boundingBox();
+        assert(a.x>=b.x+b.width&&Math.abs(a.y-b.y)<6);
+        await click('#bdAdd');assert(await p.isDisabled('#bdAdd'));
+        assert.equal(await rows.count(),2);assert.match(await rows.last().innerText(),/日服 #2004/);
+        await shot(p,embedded?'picker-lua':'picker-web');
+        await rows.last().getByText('移除').click();assert.equal(await rows.count(),1);
+        await click('#bdAdd');await rows.last().getByText('设为主池').click();
+        assert.match(await rows.first().innerText(),/#2004/);
+        await rows.last().getByText('设为主池').click();
+        await select('region',3);assert(await p.isDisabled('#bdAdd'));
+        await save();await pool();
+        const tabs=p.locator('.rc-pool-tabs button');
+        assert.deepEqual(await tabs.allTextContents(),['国服 #1762','日服 #2004']);
+        await tabs.last().click();await p.waitForFunction(()=>document.querySelector('.bd-info b')?.textContent.includes('#2004'));
+        await click('[data-tab="rules"]');await save();
+        assert.equal(await rows.count(),2);assert.match(await rows.first().innerText(),/#1762/);
+        await p.setViewportSize({width:640,height:720});
+        assert(await p.locator('.bd-chooser').evaluate(e=>e.scrollWidth<=e.clientWidth));
+        await click('#rcReset');assert.equal(await rows.count(),1);
+        await click('#rcClose');
+        if(embedded){
+          await p.click('#settings');await p.click('#pick');
+          assert.equal(await p.locator('#samplePicker').isVisible(),false);
+          assert.match(await p.innerText('#sampleInfo'),/内置合成音/);
+        }
+        await p.close();console.log(embedded?'DHTML/Lua':'Web','PASS: add/remove, default, duplicate, region, persist, switch, reset and layout');
+        continue;
+      }
       await p.emulateMedia({reducedMotion:'no-preference'});
       await p.evaluate(()=>{
+        window.fiveFrameTimes=[];
+        const request=window.requestAnimationFrame.bind(window);
+        window.requestAnimationFrame=callback=>request(time=>{
+          const active=!!document.querySelector('canvas.sc-five'),started=performance.now();
+          callback(time);
+          if(active)fiveFrameTimes.push(performance.now()-started);
+        });
         window.fullscreenLog=[];
-        window.bgm=[];window.activeBgm=null;window.fxLog=[];
+        window.bgm=[];window.activeBgm=null;window.fxLog=[];window.sfxLog=[];
         const tracks={120:'select',85:'result',68:'pool',38:'scout'};
         const proto=AudioBufferSourceNode.prototype;
         for(const key of ['start','stop']){
           const original=proto[key];
           proto[key]=function(...args){
             if(!this.loop&&this.buffer&&Math.abs(this.buffer.duration-505/30)<.01)fxLog.push(key);
+            if(key==='start'&&!this.loop&&this.buffer&&this.buffer.duration<10)sfxLog.push(this.buffer.duration);
             if(this.loop){
               const track=tracks[Math.round(this.buffer.duration)];
               if(!track||key==='start'&&activeBgm||key==='stop'&&activeBgm!==track)throw Error('BGM overlap or unknown track');
@@ -125,6 +200,7 @@ const {spawn}=require('child_process'),readline=require('readline');
       assert.match(await p.innerText('.rc-odds'),/84.5%/);
       await p.waitForSelector('.bd-banner .bd-poster');
       assert.equal(await p.locator('.bd-poster').evaluate(img=>img.naturalWidth),420);
+      if(embedded)assert.match(await p.locator('.bd-banner .bd-poster').getAttribute('src'),/^data:image\/jpeg;base64,/);
       assert.equal(await p.locator('.bd-banner .bd-record').count(),0);
       console.log('PASS: built-in banner 1762');
       if(embedded)await shot(p,'pool');
@@ -149,11 +225,12 @@ const {spawn}=require('child_process'),readline=require('readline');
       const funds=await p.innerText('#rcFunds');
       await checkTicket(false);
       assert.equal(await p.innerText('.sc-pass .sc-logo'),'GiRLS BAND PARTY!');
-      await click('#rcAuto');
+      assert.equal(await p.getAttribute('#rcAuto','aria-pressed'),'false');
       if(embedded){await p.waitForTimeout(950);await shot(p,'intro');
         await p.mouse.click(640,360);
         assert.equal(await p.getAttribute('#rcShow','data-phase'),'cut');
         await p.waitForTimeout(1200);await shot(p,'stage')}
+      else await p.click('#rcShow');
       for(let i=0;i<10;i++){
         if(i===0&&embedded)await p.evaluate(()=>gdreamKey('Space',true,false));
         else if(i===1)await p.keyboard.press('ArrowRight');
@@ -163,7 +240,9 @@ const {spawn}=require('child_process'),readline=require('readline');
         if(i===3||i===7){
           await p.waitForSelector('.sc-five');
           assert.equal(await p.getAttribute('.sc-five','aria-label'),'五星卡片 #'+ids[i]);
-          assert.deepEqual(await p.evaluate(()=>fxLog),i===3?['start']:['start','stop','start']);
+          await p.waitForFunction(()=>Number(document.querySelector('.sc-five').dataset.frame)>=343);
+          assert.equal(await p.evaluate(()=>sfxLog.length),i===3?1:2); // The supplied five.ogg is a one-shot effect; scout BGM stays single.
+          assert.deepEqual(await p.evaluate(()=>fxLog),[]); // Never start the old mixed-length audio track.
           if(embedded&&i===3){
             const at=async(n,name)=>{
               await p.waitForFunction(n=>Number(document.querySelector('.sc-five').dataset.frame)>=n,n,{timeout:10000});
@@ -177,7 +256,7 @@ const {spawn}=require('child_process'),readline=require('readline');
       await click('#rcNext');
       assert.equal(await p.locator('#rcShow').count(),0);
       await expectTrack('result');
-      assert.deepEqual(await p.evaluate(()=>fxLog),['start','stop','start','stop']);
+      assert.deepEqual(await p.evaluate(()=>fxLog),[]);
       await click('#rcReplay');await expectTrack('scout');await click('#rcSkip');await expectTrack('result');
       assert.equal(await p.locator('#rcShow').count(),0);
       assert.deepEqual(await p.evaluate(()=>bgm),['start','stop','start','stop']);
@@ -222,6 +301,11 @@ const {spawn}=require('child_process'),readline=require('readline');
       await p.waitForSelector('.bd-entry');
       await click('.bd-card');
       await p.waitForFunction(()=>!document.querySelector('#rcViewerImage').hidden);
+      if(embedded){
+        await p.waitForFunction(()=>document.querySelector('#rcViewerImage').naturalWidth>0);
+        assert.match(await p.locator('#rcViewerImage').getAttribute('src'),/^data:image\/(?:png|jpeg);base64,/);
+        assert.equal(await p.locator('#rcViewerImage').evaluate(img=>img.naturalWidth),1334);
+      }
       await p.keyboard.press('Escape');
       await pool();
       await click('[data-tab="rules"]');
@@ -230,13 +314,19 @@ const {spawn}=require('child_process'),readline=require('readline');
         window.gdreamFetch=async path=>/^api\/cards\/\d/.test(path)
           ?new Response(JSON.stringify({gachaText:[null,null,null,'灯光亮起来了。\n一起走上舞台吧！']})):read(path);
       });
-      await p.fill('#rc_p4','100');
+      await select('native',0);
+      await p.fill('#rc_p4','100');await p.fill('#rc_p3','0');await p.fill('#rc_pity','0');
       await save();await pool();
       await click('#rcDraw1');await click('#rcConfirm');
       await checkTicket(true);
       await p.waitForTimeout(700);await shot(p,embedded?'white-lua':'white-web');
+      assert.equal(await p.getAttribute('#rcAuto','aria-pressed'),'false');
+      await p.click('#rcShow');
       await p.waitForSelector('[data-phase=cut]');
-      await p.waitForSelector('.sc-shot'); // automatic sequence
+      await p.waitForTimeout(1950);
+      assert.equal(await p.getAttribute('#rcShow','data-phase'),'cut');
+      await click('#rcNext');
+      await p.waitForSelector('.sc-shot');
       assert.equal(await p.locator('.sc-ticket').count(),0);
       assert(await p.locator('.star4 .sc-gate').count());
       if(embedded){
@@ -244,11 +334,27 @@ const {spawn}=require('child_process'),readline=require('readline');
         await p.waitForTimeout(1450);await shot(p,'dialogue');
         await p.waitForTimeout(4250);await shot(p,'four');
       }
+      await p.waitForSelector('.sc-frame');
+      await click('#rcNext');
       await p.waitForSelector('#rcShow',{state:'detached',timeout:10000});
       assert.match(await p.innerText('#rcFunds'),/2000/);
       await click('#rcReplay');
       await p.evaluate(()=>{document.querySelector('#recruitDialog').hidden=true;gdreamCloseCardViewer()});
       assert.equal(await p.locator('#rcShow,body.rc-immersive').count(),0);
+      if(!embedded){
+        await click('#recruit');await pool();
+        await click('[data-tab="rules"]');
+        await p.waitForSelector('#bdList option:nth-child(2)',{state:'attached'});
+        await select('region',0);await p.fill('#bdSearch','2004');
+        await p.selectOption('#bdList','2004');await click('#bdAdd');
+        await save();await pool();
+        await p.locator('.rc-pool-tabs button').nth(1).click();
+        await p.waitForFunction(()=>document.querySelector('.bd-info b')?.textContent.includes('#2004'));
+        assert.match(await p.innerText('.rc-progress'),/保底/);
+        await p.locator('.rc-pool-tabs button').nth(0).click();
+        await p.waitForFunction(()=>document.querySelector('.bd-info b')?.textContent.includes('#1762'));
+        await click('#rcClose');
+      }
       await p.emulateMedia({reducedMotion:'reduce'});
       await click('#recruit');await click('#rcDraw1');await click('#rcConfirm');
       await p.waitForSelector('#rcReplay');
@@ -262,6 +368,8 @@ const {spawn}=require('child_process'),readline=require('readline');
       await p.waitForSelector('#rcNext');
       await checkTicket(true);
       await click('#rcNext');
+      await p.waitForSelector('[data-phase=cut]');
+      await click('#rcNext');
       await p.waitForSelector('.sc-stars div',{state:'attached'});
       assert.equal(await p.locator('.sc-stars div').count(),3);
       await p.keyboard.press('Escape');
@@ -273,17 +381,19 @@ const {spawn}=require('child_process'),readline=require('readline');
       await click('#rcDraw1');await click('#rcConfirm');
       await p.waitForSelector('.sc-ticket');
       await click('#rcNext');
+      await p.waitForSelector('[data-phase=cut]');
+      await click('#rcNext');
       await p.waitForSelector('.sc-five');
       assert.match(await p.innerText('#rcFunds'),/1700/);
       await click('#rcSkip');
-      assert.deepEqual(await p.evaluate(()=>fxLog),['start','stop']);
+      assert.deepEqual(await p.evaluate(()=>fxLog),[]);
       await p.evaluate(()=>{cfg.sfxEnabled=false});
       const history=await p.evaluate(()=>bgm.slice());
-      await click('#rcReplay');await p.waitForSelector('.sc-ticket');await click('#rcNext');
+      await click('#rcReplay');await p.waitForSelector('.sc-ticket');await click('#rcNext');await p.waitForSelector('[data-phase=cut]');await click('#rcNext');
       await p.waitForSelector('.sc-five');
       assert.deepEqual(await p.evaluate(()=>bgm),history);
       await p.evaluate(()=>{document.querySelector('#recruitDialog').hidden=true;gdreamCloseCardViewer()});
-      assert.deepEqual(await p.evaluate(()=>fxLog),['start','stop']);
+      assert.deepEqual(await p.evaluate(()=>fxLog),[]);
       assert.equal(await p.locator('body.rc-immersive,.sc-five').count(),0);
       await click('#recruit');await click('[data-tab="rules"]');
       await p.fill('#rc_pity','0');await p.fill('#rc_p3','0');
@@ -298,12 +408,32 @@ const {spawn}=require('child_process'),readline=require('readline');
       await click('#rcClose');await expectTrack('select');
       await p.evaluate(()=>{$('home').hidden=true});await expectTrack(null);
       await p.evaluate(()=>{$('home').hidden=false});await expectTrack('select');
+       const frameStats=await p.evaluate(()=>{
+         const xs=fiveFrameTimes.slice().sort((a,b)=>a-b);
+         return {frames:xs.length,mean:+(xs.reduce((a,b)=>a+b,0)/Math.max(1,xs.length)).toFixed(2),p95:+(xs[Math.floor(xs.length*.95)]||0).toFixed(2),max:+(xs.at(-1)||0).toFixed(2)};
+       });
+       assert(frameStats.frames>0&&frameStats.p95<33.3,'AE reveal canvas exceeds its 30 FPS frame budget');
+       console.log((embedded?'embedded':'web')+' AE Canvas callback ms:',JSON.stringify(frameStats));
       console.log('PASS: menu, pool, scout, result, gameplay transitions; exclusive BGM and five-star FX');
-      console.log('PASS: white single + ten, red five, auto and manual cuts');
+      console.log('PASS: white single + ten, red five, manual ticket tear by default');
       await p.close();
-      console.log(embedded?'DHTML/Lua':'browser','PASS: ten reveals in receipt order, replay, skip, 390x844 + 1366x768 viewer, automatic single, DUO cleanup, reduced motion, 2/3/4/5 stars with AE canvas, single 5 skip + muted replay + DUO interruption');
+      console.log(embedded?'DHTML/Lua':'browser','PASS: ten reveals, manual progression, replay/skip, responsive full-screen viewer, reduced motion, AE 5-star canvas, single 5 skip and DUO cleanup');
     }
     assert.equal(errors.length,0);
     console.log('PASS: real catalog, preview, native/custom rates, 24-card pages, pity in 10x, history, album and card art');
+      if(embedded){
+        await click('#settings');await click('#pick');
+        await p.waitForFunction(()=>document.querySelector('#sampleInfo').textContent.includes('本机音效'));
+        await p.waitForFunction(()=>document.querySelector('#sampleList').options.length>0);
+        assert.equal(await p.locator('#sampleList option').count(),2);
+        await p.selectOption('#voice','tap');await p.selectOption('#sampleList','0');await p.click('#sampleApply');
+        await p.waitForFunction(()=>document.querySelector('#sampleInfo').textContent.includes('118.mp3'));
+        await p.selectOption('#sampleList','1');await p.click('#sampleApply');
+        await p.waitForFunction(()=>document.querySelector('#sampleInfo').textContent.includes('2106.mp3'));
+        await p.click('#sampleBatch');
+        await p.waitForFunction(()=>document.querySelector('#sampleInfo').textContent.includes('导入 2/2'));
+        await p.click('#clearVoice');await p.waitForFunction(()=>document.querySelector('#sampleInfo').textContent.includes('内置合成音'));
+        await p.close();console.log('DHTML sound folder read and sounds import/restore pass');
+      }
   }finally{server.kill();await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

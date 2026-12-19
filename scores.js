@@ -59,7 +59,7 @@ const scores=(()=>{
     if(data.error)game.error=data.error;
     if(!game.finished)return;
     clearTimeout(finishTimer);
-    $('rankNotice').textContent=data.error?'未提交 · '+explain(data.error):
+    $('rankNotice').textContent=data.error?'未提交 · '+explain(data.error)+(game.cost&&!data.wallet&&['invalid','chart','session','cabinet'].includes(data.error)?'，未消耗体力':''):
       (data.improved?'刷新个人最佳':'已结算')+'　'+(game.practice?'无限生命榜':'普通生命榜')+
       ' #'+data.mine.rank+'　最佳 '+pretty(data.mine.score);
   }
@@ -86,7 +86,10 @@ const scores=(()=>{
       clearTimeout(finishTimer);
       $('rankNotice').hidden=$('resultRanks').hidden=true;
       game=null;
-      if(!ready)return;
+      if(!ready){
+        if(cost&&window.gdreamFetch)game={reason:'服务器未就绪，未消耗体力'};
+        return;
+      }
       game={id:++serial,practice:cfg.infiniteLife,trace:[],reason:reason(),cost};
       if(!game.reason)send(1,game.id,game.practice);
     },
@@ -98,7 +101,7 @@ const scores=(()=>{
       msg.hidden=false;$('resultRanks').hidden=type()<0;
       if(game.reason){msg.textContent=game.reason;return}
       if(s.hp<=0||s.total!==s.notes.length){msg.textContent='未完成整曲，本局不上榜';return}
-      if(game.error){msg.textContent='未提交 · '+explain(game.error);return}
+      if(game.error){msg.textContent='未提交 · '+explain(game.error)+(game.cost?'，未消耗体力':'');return}
       game.finished=true;
       msg.textContent='正在提交本服成绩…';
       finishTimer=setTimeout(()=>{msg.textContent='尚未收到确认，请刷新本服排行'},8000);

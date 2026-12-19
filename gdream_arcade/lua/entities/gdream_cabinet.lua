@@ -1,7 +1,9 @@
 if SERVER then
     AddCSLuaFile()
     AddCSLuaFile("gdream/offline.lua")
+    AddCSLuaFile("gdream/offline_tail.lua")
     AddCSLuaFile("gdream/recruit_page.lua")
+    AddCSLuaFile("gdream/recruit_logic.lua")
     AddCSLuaFile("gdream/recruit_five.lua")
     AddCSLuaFile("gdream/cl_recruit.lua")
     AddCSLuaFile("gdream/cl_scores.lua")
@@ -73,6 +75,7 @@ if SERVER then
 end
 
 local frame
+local perfPanel
 local playerPage = include("gdream/offline.lua")
 local attachScores = include("gdream/cl_scores.lua")
 local attachRecruit = include("gdream/cl_recruit.lua")
@@ -118,17 +121,58 @@ end
 
 -- Only the local client fetches song data. No binary payload crosses the game server.
 local fiveFiles = {
-    ["local/five/opening.webp"]="materials/gdream/five/opening.webp",
-    ["local/five/badge.png"]="materials/gdream/five/badge.png",
-    ["local/five/spark.png"]="materials/gdream/five/spark.png",
-    ["local/five/shine.png"]="materials/gdream/five/shine.png",
-    ["local/five/select.mp3"]="sound/gdream/select.mp3",
-    ["local/five/pool.mp3"]="sound/gdream/pool.mp3",
-    ["local/five/result.mp3"]="sound/gdream/result.mp3",
-    ["local/five/scout.ogg"]="sound/gdream/scout.ogg",
-    ["local/five/five.ogg"]="sound/gdream/five.ogg",
+    ["local/five/opening.webp"]={"materials/gdream/five/opening.webp","materials/gdream/five/opening.png"},
+    ["local/five/badge.png"]={"materials/gdream/five/badge.png"},
+    ["local/five/spark.png"]={"materials/gdream/five/spark.png"},
+    ["local/five/shine.png"]={"materials/gdream/five/shine.png"},
+    ["local/five/select.mp3"]={"sound/gdream/select.mp3"},
+    ["local/five/pool.mp3"]={"sound/gdream/pool.mp3"},
+    ["local/five/result.mp3"]={"sound/gdream/result.mp3"},
+    ["local/five/scout.ogg"]={"sound/gdream/scout.ogg"},
+    ["local/five/five.ogg"]={"sound/gdream/five.ogg"},
 }
+local function gameAsset(candidates)
+    if type(candidates)~="table" then return nil end
+    for _,asset in ipairs(candidates) do
+        if file.Exists(asset,"GAME") then return asset end
+    end
+    return nil
+end
+local function fiveAsset(path)
+    return gameAsset(fiveFiles[path])
+end
+local function bannerAsset(pool)
+    if type(pool)~="string" or not pool:match("^[1-9]%d*$") or #pool>7 then return nil end
+    return gameAsset({
+        "materials/banners/banner_gacha"..pool..".jpg",
+        "materials/banners/banner_gacha"..pool..".webp",
+    })
+end
+-- The optional HD addon overlays source PNGs under materials/gdream/cards_hd.
+-- Legacy HD JPEG and the standalone/full ZIP's WebP remain compatible fallbacks.
+local function cardAsset(card,variant)
+    if type(card)~="string" or not card:match("^%d+$") then return nil end
+    if variant~="normal" and variant~="after_training" then return nil end
+    local stem=card.."_"..variant
+    return gameAsset({
+        "materials/gdream/cards_hd/"..stem..".png",
+        "materials/gdream/cards_hd/"..stem..".jpg",
+        "materials/cards/"..stem..".jpg",
+        "materials/cards/"..stem..".webp",
+    })
+end
+local function cardAssetTier(asset)
+    if not asset then return "MISSING" end
+    if asset:find("materials/gdream/cards_hd/",1,true) then
+        return asset:sub(-4)==".png" and "HD source PNG" or "HD full-size JPEG"
+    end
+    if asset:find("materials/cards/",1,true) then
+        return asset:sub(-4)==".jpg" and "base half-size JPEG" or "base WebP"
+    end
+    return "unknown"
+end
 local function attachLibrary(panel)
+    local sampleNames={}
     panel:AddFunction("gdream", "request", function(id, path)
         if type(id) ~= "number" or id < 1 or id > 10000000 or id ~= math.floor(id) then return end
         local function send(chunk, state)
@@ -136,14 +180,44 @@ local function attachLibrary(panel)
             panel:QueueJavascript(string.format("window.gdreamReceive(%d,'%s',%d)", id, chunk, state))
         end
         if type(path) ~= "string" then send("", -403) return end
+        local function deliver(data)
+            if not data then send("",-404) return end
+            for i=1,#data,24576 do
+                send(util.Base64Encode(data:sub(i,i+24575),true),0)
+            end
+            send("",1)
+        end
+        -- Only expose numbered entries from this client's own hitsound directory.
+        local directory="gdream/hitsounds/"
+        if path=="local/hitsounds" then
+            file.CreateDir("gdream/hitsounds")
+            sampleNames={}
+            local files=file.Find(directory.."*","DATA","nameasc")
+            for _,name in ipairs(files or {}) do
+                local ext=name:lower():match("%.([a-z0-9]+)$")
+                if (ext=="wav" or ext=="ogg" or ext=="mp3") and not name:find("[/\\:%c]") then
+                    sampleNames[#sampleNames+1]=name
+                    if #sampleNames>=256 then break end
+                end
+            end
+            return deliver(#sampleNames==0 and "[]" or util.TableToJSON(sampleNames))
+        end
+        local index=path:match("^local/hitsounds/([1-9]%d?%d?)$")
+        if index then
+            local name=sampleNames[tonumber(index)]
+            if not name then send("",-404) return end
+            local size=file.Size(directory..name,"DATA")
+            if not size or size<=0 or size>4194304 then send("",-413) return end
+            return deliver(file.Read(directory..name,"DATA"))
+        end
         -- Lua patterns have no alternation; match the two suffixes separately.
         local card,variant=path:match("^local/cards/(%d+)_(normal)%.webp$")
         if not card then card,variant=path:match("^local/cards/(%d+)_(after_training)%.webp$") end
-        local asset=fiveFiles[path]
+        local asset=fiveAsset(path)
         local pool=path:match("^local/banners/banner_gacha([1-9]%d*)%.webp$")
         if pool and #pool<=7 then
-            asset="materials/banners/banner_gacha"..pool..".webp"
-            if not file.Exists(asset,"GAME") or file.Size(asset,"GAME")>4194304 then send("",-404) return end
+            asset=bannerAsset(pool)
+            if not asset or file.Size(asset,"GAME")>4194304 then send("",-404) return end
         end
         local speech=path:match("^local/voice/([1-9]%d*)$")
         if speech and #speech<=7 then
@@ -153,16 +227,12 @@ local function attachLibrary(panel)
             end
             if not asset or file.Size(asset,"GAME")>2097152 then send("",-404) return end
         end
-        if card and #card<=9 then asset="materials/cards/"..card.."_"..variant..".webp" end
-        if asset then
-            local data=file.Read(asset,"GAME")
-            if not data then send("",-404) return end
-            for i=1,#data,24576 do
-                send(util.Base64Encode(data:sub(i,i+24575),true),0)
-            end
-            send("",1)
-            return
+        if card then
+            if #card>9 then send("",-403) return end
+            asset=cardAsset(card,variant)
+            if not asset then send("",-404) return end
         end
+        if asset then return deliver(file.Read(asset,"GAME")) end
         if not allowed(path) then send("", -403) return end
         local url = "https://bestdori.com/" .. path
         local media = path:match("^assets/") or path:match("^api/upload/")
@@ -246,7 +316,11 @@ local function openPlayer(cabinet, diagnostic)
     end
     browser.OnDocumentReady = function(panel)
         bridgeReady = true
+        perfPanel=panel
         attachLibrary(panel)
+        panel:AddFunction("gdream","perf",function(raw)
+            if type(raw)=="string" and #raw<=2048 then print("[GDream perf] "..raw) end
+        end)
         -- Only the local reveal/viewer can borrow the title strip. F8 still works.
         panel:AddFunction("gdream", "immersive", function(active)
             if type(active) ~= "boolean" or not IsValid(panel) or not IsValid(closeButton) then return end
@@ -289,6 +363,11 @@ local function openPlayer(cabinet, diagnostic)
           })();
         ]])
     end
+    local previousOnRemove=frame.OnRemove
+    frame.OnRemove=function(self)
+        if perfPanel==browser then perfPanel=nil end
+        if previousOnRemove then previousOnRemove(self) end
+    end
     browser:SetHTML(playerPage)
     browser:RequestFocus()
     local function button(x,w,title,action)
@@ -324,6 +403,14 @@ local function openPlayer(cabinet, diagnostic)
     end
 end
 
+concommand.Add("gdream_perf",function()
+    if not IsValid(perfPanel) then
+        print("[GDream perf] Open the player and start a song first.")
+        return
+    end
+    perfPanel:QueueJavascript("window.gdreamPerfReport&&window.gdreamPerfReport()")
+end)
+
 net.Receive(channel, function()
     local cabinet = net.ReadEntity()
     if IsValid(cabinet) then openPlayer(cabinet, false) end
@@ -334,9 +421,19 @@ concommand.Add("gdream_check", function()
     print("[GDream] Model " .. (util.IsValidModel(model) and "OK" or "FAIL"))
     print("[GDream] Entity " .. (scripted_ents.GetStored("gdream_cabinet") and "OK" or "FAIL"))
     print("[GDream] Ranking channel " .. (util.NetworkStringToID("gdream_scores_v1") ~= 0 and "OK" or "FAIL"))
-    local art = file.Exists("materials/cards/1_normal.webp","GAME") and file.Exists("materials/cards/3_after_training.webp","GAME")
+    local normalArt=cardAsset("1","normal")
+    local trainedArt=cardAsset("3","after_training")
+    local art=normalArt and trainedArt
     print("[GDream] Card art " .. (art and "OK" or "FAIL"))
-    local cardData=file.Read("materials/cards/1_normal.webp","GAME")
+    print("[GDream] Normal card source: "..cardAssetTier(normalArt).." "..tostring(normalArt or "MISSING")..
+        " ("..tostring(normalArt and file.Size(normalArt,"GAME") or 0).." bytes)")
+    print("[GDream] Trained card source: "..cardAssetTier(trainedArt).." "..tostring(trainedArt or "MISSING")..
+        " ("..tostring(trainedArt and file.Size(trainedArt,"GAME") or 0).." bytes)")
+    local cardData=normalArt and file.Read(normalArt,"GAME")
     print("[GDream] Card read " .. (cardData and #cardData or "FAIL"))
+    local banner=bannerAsset("1762")
+    print("[GDream] Pool banner " .. (banner and "OK" or "FAIL"))
+    local opening=fiveAsset("local/five/opening.webp")
+    print("[GDream] Five-star frames " .. (opening and "OK" or "FAIL"))
     openPlayer(nil, true)
 end)

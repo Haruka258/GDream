@@ -28,6 +28,7 @@ const duo=(()=>{
     $('dReturn').textContent=coop()?'取消协奏':'取消对战';
   }
   function stop(){
+    readyPanel.close();
     $('powerSlot').appendChild($('power'));
     version++;prepared=null;loading=false;
     if(playing&&source)source.stop();
@@ -48,10 +49,13 @@ const duo=(()=>{
   async function prepare(){
     if(loading||!chart)return;
     const ticket=++version;
-    loading=true;controls();modal('准备音频','解码完成后自动就绪');
+    loading=true;controls();modal('准备音频','解码后请确认本局体力');
     try{
       const audio=await decodeSong(path(defaults.audio));
       if(ticket!==version)return;
+      const accepted=await readyPanel.ask();
+      if(ticket!==version)return;
+      if(!accepted){$('dReturn').click();return}
       prepared=audio;loading=false;
       modal('已准备','正在等待另一位玩家…');
       send(mine()?'offer':'ready',fingerprint());

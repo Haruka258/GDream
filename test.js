@@ -39,8 +39,13 @@ const single=parseChart([{type:'BPM',beat:0,bpm:60},{type:'Single',beat:1,lane:1
 const shift=run(single,{...config,flick:'shift'});
 shift.input(1,true,1);shift.tick(2);assert.equal(shift.hp,90);
 const hold=run(parseChart([{type:'BPM',beat:0,bpm:120},{type:'Long',connections:[{beat:0,lane:0},{beat:4,lane:0}]}]));
-hold.input(0,true,0);hold.input(0,false,.3);hold.tick(1.9);hold.input(0,true,1.95);hold.input(0,false,2);hold.tick(3);
+hold.input(0,true,0);assert.equal(hold.activeHolds.size,1);
+hold.input(0,false,.3);hold.tick(1.9);hold.input(0,true,1.95);hold.input(0,false,2);hold.tick(3);
 assert.equal(hold.counts[4],1);
+assert.equal(hold.activeHolds.size,0);
+const dropped=run(parseChart([{type:'BPM',beat:0,bpm:120},{type:'Long',connections:[{beat:0,lane:0},{beat:2,lane:0}]}]));
+dropped.input(0,true,0);dropped.input(0,false,.01);dropped.tick(.02);assert.equal(dropped.activeHolds.size,1);
+dropped.tick(.14);assert.equal(dropped.activeHolds.size,0);assert.equal(dropped.holds[0].active,false);
 for(const infiniteLife of [false,true]){
   const s=run(parseChart(fixture),{...config,infiniteLife});
   s.input(1,true,2);

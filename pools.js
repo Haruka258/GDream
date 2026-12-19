@@ -26,25 +26,27 @@ const bestPools=(()=>{
     });
   }
   async function browse(elements){
-    const {search,select,info,region,id}=elements;
+    const {search,select,info,region,choose,ready}=elements;
     info.textContent='读取 Bestdori 招募目录…';
     try{
       const all=await get('gacha/all.3');
+      ready(p=>all[p.gacha]?localized(all[p.gacha],p.region):'');
       const update=()=>{
         const index=+region.value,term=search.value.trim().toLowerCase();
         const rows=Object.entries(all).filter(([key,v])=>v.publishedAt[index]&&
           (!term||key.includes(term)||v.gachaName.join(' ').toLowerCase().includes(term)))
           .sort((a,b)=>b[1].publishedAt[index]-a[1].publishedAt[index]);
         select.textContent='';
-        el('option',regions[index]+' · '+rows.length+' 个池，选择后填入 ID',select).value='';
+        el('option',regions[index]+' · '+rows.length+' 个池，选择卡池',select).value='';
         for(const [key,row] of rows.slice(0,120)){
           const day=new Date(+row.publishedAt[index]).toISOString().slice(0,10);
           el('option',day+'　#'+key+'　'+localized(row,index),select).value=key;
         }
+        choose('');
         info.textContent=rows.length>120?'显示最近 120 项，可按名称或编号搜索历史招募。':'选择卡池后可预览概率。';
       };
       search.oninput=region.onchange=update;
-      select.onchange=()=>{if(select.value){id.value=select.value;elements.preview()}};
+      select.onchange=()=>choose(select.value);
       update();
     }catch(e){info.textContent='目录不可用，可手动输入卡池 ID。网页版请通过 start.cmd 打开。'}
   }

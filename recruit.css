@@ -1,8 +1,24 @@
 #recruit,#openDrawRules{color:#ffe57e;border-color:#af874b;background:#302534;font-weight:bold}
-.bd-chooser{grid-column:1/-1;padding:14px;background:#171529;border:1px solid #474064;border-radius:12px;display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.bd-chooser select,.bd-chooser p{grid-column:1/-1;min-width:0;margin:0}
+.bd-chooser,.bd-pools{grid-column:1/-1;min-width:0;padding:14px;background:#171529;border:1px solid #474064;border-radius:12px;display:grid;gap:8px}
+.bd-chooser{grid-template-columns:repeat(2,minmax(0,1fr))}
+.bd-filters,.bd-picker,.bd-chooser details,#rcBody .bd-chooser p{grid-column:1/-1;min-width:0;margin:0}
+.bd-filters,.bd-picker,.bd-pool{display:flex;align-items:center;gap:8px}
+.bd-chooser #rc_region{width:105px}
+.bd-chooser #bdList,.bd-chooser #bdSearch{flex:1;min-width:0}
+.bd-chooser #bdAdd{min-width:120px;padding:9px 12px}
+.bd-chooser summary{cursor:pointer;color:#aea9cb;font-size:13px}
+.bd-pools{grid-template-columns:minmax(0,1fr);max-height:260px;overflow:auto}
+.bd-pool{border-top:1px solid #ffffff18;padding-top:6px}
+.bd-pool span{flex:1;min-width:0;overflow-wrap:anywhere}
+.bd-pool strong{color:#c4ff51;font:700 14px sans-serif}
+.rc-template{grid-column:1/-1;min-width:0;padding:12px;background:#171529;border-radius:12px}
+.rc-template #rc_announceTemplate{flex:1;min-width:180px}
+.rc-tags{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.rc-tags button{padding:5px 10px;color:#c4ff51}
+.rc-template small{overflow-wrap:anywhere;color:#cbc5e7}
+.rc-template .rc-error{color:#ff809f}
+.bd-pool button{padding:6px 10px;flex:none}
 .bd-chooser input[type=checkbox]{width:20px;accent-color:#c4ff51}
-.bd-chooser #bdSearch{grid-column:1/-1}
 #rcBody .bd-banner{background:linear-gradient(120deg,#142939,#284467 55%,#694585);isolation:isolate}
 .bd-info{padding:24px 5%;max-width:72%}
 .bd-info h2{font-size:clamp(21px,3vw,36px);margin:12px 0;overflow-wrap:anywhere}
@@ -22,6 +38,8 @@
 #recruitDialog{position:fixed;inset:0;z-index:10;overflow:auto;background:radial-gradient(ellipse at 85% 0,#463169,transparent 64%),#101022;color:#f7f6ff;overscroll-behavior:contain}
 .rc-shell{width:min(94%,980px);margin:auto;padding:3vh 0 6vh}
 .rc-head,.rc-nav,.rc-picks,.rc-between,.rc-actions,.rc-items{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.rc-pool-tabs{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;margin:10px auto;padding:10px;border:1px solid #ffffff20;border-radius:12px}
+.rc-pool-tabs small{width:100%}
 .rc-between,.rc-head{justify-content:space-between}
 .rc-head h2{margin-top:4px;font-size:clamp(22px,3vw,34px);font-style:italic}
 #rcFunds{margin-left:auto;color:#ffe787;font-weight:bold}
@@ -228,6 +246,14 @@ body.rc-immersive #recruitDialog{pointer-events:none;overflow:hidden}
 @media(prefers-reduced-motion:reduce){
  .sc-show *,.sc-show *:before,.sc-show *:after,.rc-stage:before{animation:none!important}
  .sc-gate{display:none}
+}
+/* GMod's embedded Chromium composites the DHTML page with the Source scene.
+   Keep the reveal, but avoid large blurred/blended layers and per-stick glows. */
+.sc-show.gd-gmod .sc-stick{box-shadow:none}
+.sc-show.gd-gmod .sc-rig:after{filter:none}
+.sc-show.gd-gmod[data-phase=opening] .sc-rig{filter:none}
+.sc-show.gd-gmod.star4 .sc-beam,.sc-show.gd-gmod.star5 .sc-beam{
+ filter:none;mix-blend-mode:normal;mask-image:none;-webkit-mask-image:none;opacity:.58
 }
 #rcBody p.rc-error{color:#ff809f;font-size:16px}
 

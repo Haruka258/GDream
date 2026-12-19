@@ -1,5 +1,15 @@
 "use strict";
 const grades=['PERFECT','GREAT','GOOD','BAD','MISS'];
+function noteLowerBound(notes,time){
+  let lo=0,hi=notes.length;
+  while(lo<hi){const mid=(lo+hi)>>>1;if(notes[mid].t<time)lo=mid+1;else hi=mid}
+  return lo;
+}
+function noteUpperBound(notes,time){
+  let lo=0,hi=notes.length;
+  while(lo<hi){const mid=(lo+hi)>>>1;if(notes[mid].t<=time)lo=mid+1;else hi=mid}
+  return lo;
+}
 function parseChart(raw){
   if(!Array.isArray(raw)) throw Error('需要 Bestdori 事件数组');
   const changes=raw.filter(e=>e.type==='BPM').sort((a,b)=>a.beat-b.beat);
@@ -50,7 +60,7 @@ function parseChart(raw){
 class Session{
   constructor(chart,config,feedback){
     Object.assign(this,chart,{config,feedback,combo:0,max:0,hp:100,points:0,total:0,counts:[0,0,0,0,0],down:new Set(),shift:false});
-    this.limit=config.windows[4]/1000;
+    this.limit=config.windows[4]/1000;this.noteCursor=0;this.activeHolds=new Set();
     for(const n of this.notes)n.done=false;
     for(const h of this.holds)h.active=false;
   }
@@ -67,6 +77,7 @@ class Session{
     if(!this.config.infiniteLife)this.hp=Math.min(100,Math.max(0,this.hp+[.5,.2,0,-5,-10][g]));
     if(n.hold){
       n.hold.active=g<4&&n.kind!=='tail';
+      if(n.hold.active)this.activeHolds.add(n.hold);else this.activeHolds.delete(n.hold);
       n.hold.lane=n.lane;
       n.hold.lost=null;
     }
@@ -77,8 +88,9 @@ class Session{
     this.tick(t);
     if(press)this.down.add(lane);else this.down.delete(lane);
     let best;
-    for(const n of this.notes){
-      if(n.t>t+this.limit)break;
+    const from=noteLowerBound(this.notes,t-this.limit),to=noteUpperBound(this.notes,t+this.limit);
+    for(let i=from;i<to;i++){
+      const n=this.notes[i];
       if(n.done||n.lane!==lane||press===(n.kind==='tail'))continue;
       if(n.hold&&n.kind!=='head'&&!n.hold.active)continue;
       if(n.flick&&this.config.flick==='shift'&&!this.shift)continue;
@@ -89,14 +101,19 @@ class Session{
     return grade;
   }
   tick(t){
-    for(const h of this.holds){
+    for(const h of this.activeHolds){
       if(!h.active)continue;
       if(this.down.has(h.lane))h.lost=null;
       else if(h.lost==null)h.lost=t;
-      else if(t-h.lost>.11)h.active=false;
+      else if(t-h.lost>.11){h.active=false;this.activeHolds.delete(h)}
     }
-    for(const n of this.notes){
-      if(n.t>t+this.limit)break;
+    const from=noteLowerBound(this.notes,t-this.limit),to=noteUpperBound(this.notes,t+this.limit);
+    for(let i=this.noteCursor;i<from;i++){
+      const n=this.notes[i];if(!n.done)this.hit(n,t-n.t,true);
+    }
+    this.noteCursor=Math.max(this.noteCursor,from);
+    for(let i=from;i<to;i++){
+      const n=this.notes[i];
       if(n.done)continue;
       const h=n.hold;
       if(h&&h.active&&n.kind!=='head'){

@@ -1,7 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
 const diffs=['Easy','Normal','Hard','Expert','Special'];
-const defaults={keys:['KeyD','KeyF','KeyG','Space','KeyH','KeyJ','KeyK'],windows:[65,105,145,180,210],travel:1.55,volume:65,offset:0,flick:'tap',control:'keyboard',source:'official',post:'',chart:'charts/{songId}/{difficulty}.json',audio:'/bd/assets/jp/sound/bgm{pad}_rip/bgm{pad}.mp3'};
+const defaults={keys:['KeyD','KeyF','KeyG','Space','KeyH','KeyJ','KeyK'],windows:[65,105,145,180,210],travel:1.55,volume:65,menuVolume:65,offset:0,flick:'tap',control:'keyboard',source:'official',post:'',chart:'charts/{songId}/{difficulty}.json',audio:'/bd/assets/jp/sound/bgm{pad}_rip/bgm{pad}.mp3'};
 defaults.sfx=75;
 defaults.sfxEnabled=true;
 defaults.infiniteLife=false;
@@ -9,6 +9,7 @@ let cfg={...defaults};
 try{Object.assign(cfg,JSON.parse(localStorage.phase07))}catch(e){}
 const localSlot={id:'local',title:'本地曲目',artist:'Local',levels:diffs.map(()=>'?')};
 let songs=[],song=null,diff=2,page=0,chart,token=0,loading=false,ctx,gain,community;
+let previewSource=null,previewGain=null,previewToken=0,decodedSong=null;
 const cache=new Map();
 async function request(url,binary=false){
   if(!url)throw Error('请配置音频路径');
@@ -85,10 +86,12 @@ $('prev').onclick=()=>{page--;list();$('list').scrollTop=0};
 $('next').onclick=()=>{page++;list();$('list').scrollTop=0};
 async function choose(s,d){
   if(loading)return;
+  stopPreview();
+  if(s!==song)decodedSong=null;
   const seq=++token;song=s||null;
   $('openRanks').disabled=!song;
   if(s)diff=s.levels[d]?d:s.levels.findIndex(Boolean);
-  list();chart=null;$('go').disabled=true;
+  list();chart=null;$('go').disabled=true;$('listenSong').disabled=true;
   $('levels').innerHTML='';
   const cover=$('cover');
   cover.hidden=true;cover.removeAttribute('src');
@@ -114,7 +117,7 @@ async function choose(s,d){
     const raw=s===community?s.events:await request(path(cfg.source==='custom'&&!window.gdreamVersus?cfg.chart:'/bd/api/charts/{songId}/{difficulty}.json'));
     if(seq!==token)return;
     chart=parseChart(raw);$('status').textContent=chart.notes.length+' NOTES　 /　 '+Math.ceil(chart.end)+' 秒　 /　 '+(s===community?'社区谱面':cfg.source==='custom'&&!window.gdreamVersus?'自定义谱面':'Bestdori');
-    $('go').disabled=false;
+    $('go').disabled=false;$('listenSong').disabled=false;
     if(window.gdreamVersus)duo.controls();
   }catch(e){if(seq===token)$('status').textContent='谱面不可用 · '+e.message}
 }
@@ -136,15 +139,52 @@ async function decodeSong(url){
   const bytes=await request(url,true);
   return new Promise((resolve,reject)=>ctx.decodeAudioData(bytes.slice(0),resolve,reject));
 }
+async function songBuffer(url){
+  if(decodedSong&&decodedSong.url===url)return decodedSong.pending||decodedSong.buffer;
+  const entry={url,pending:decodeSong(url)};decodedSong=entry;
+  try{entry.buffer=await entry.pending;entry.pending=null;return entry.buffer}
+  catch(e){if(decodedSong===entry)decodedSong=null;throw e}
+}
+function songAudioUrl(){return song===community&&cfg.audio===defaults.audio?song.audio:path(cfg.audio)}
+function stopPreview(){
+  previewToken++;
+  const source=previewSource,level=previewGain;
+  previewSource=previewGain=null;
+  if(source){source.onended=null;try{source.stop()}catch(e){}}
+  if(level)level.disconnect();
+  $('listenSong').textContent='试听歌曲　♪';
+}
+async function previewSong(){
+  if(previewSource){stopPreview();return}
+  if(!song||!chart||loading)return;
+  const selected=song,url=songAudioUrl(),seq=++previewToken;
+  $('listenSong').disabled=true;$('listenSong').textContent='加载试听…';
+  try{
+    const buffer=await songBuffer(url);
+    if(seq!==previewToken||song!==selected||!chart)return;
+    const source=ctx.createBufferSource(),level=ctx.createGain();
+    source.buffer=buffer;level.gain.value=.72;source.connect(level);level.connect(gain);
+    previewSource=source;previewGain=level;
+    source.onended=()=>{
+      if(previewSource!==source)return;
+      previewSource=previewGain=null;level.disconnect();$('listenSong').textContent='试听歌曲　♪';
+    };
+    source.start();$('listenSong').textContent='停止试听 ■';
+  }catch(e){if(seq===previewToken){$('status').textContent='试听失败 · '+e.message;$('listenSong').textContent='试听歌曲　♪'}}
+  finally{if(seq===previewToken)$('listenSong').disabled=false}
+}
+$('listenSong').onclick=previewSong;
 $('go').onclick=async()=>{
   if(!chart||loading)return;
-  if(duo.active)return duo.prepare();
+  stopPreview();
+  if(duo.active){$('listenSong').disabled=true;try{return await duo.prepare()}finally{$('listenSong').disabled=!chart}}
   loading=true;$('go').disabled=$('settings').disabled=true;$('go').textContent='准备音频…';
+  $('listenSong').disabled=true;
   try{
-    const url=song===community&&cfg.audio===defaults.audio?song.audio:path(cfg.audio);
-    start(await decodeSong(url));
+    const buf=await songBuffer(songAudioUrl());
+    if(await readyPanel.ask())start(buf);
   }catch(e){$('status').textContent='音频加载失败 · '+e.message}
-  finally{loading=false;$('go').disabled=$('settings').disabled=false;$('go').textContent='开始演奏　▶'}
+  finally{loading=false;$('go').disabled=$('settings').disabled=false;$('go').textContent='开始演奏　▶';$('listenSong').disabled=!chart}
 };
 let binding=-1,draft;
 function keyButtons(){
@@ -171,6 +211,9 @@ function prefs(c){
     Object.assign(input,{type:'number',required:true,min:1,max:500,value:c.windows[i]});
   });
 }
+$('prefsX').onclick=()=>$('cancel').click();
+$('duoX').onclick=()=>$('dReturn').click();
+$('overlayX').onclick=()=>$(paused?'resume':'back').click();
 $('settings').onclick=()=>prefs(cfg);$('reset').onclick=()=>prefs(defaults);
 $('cancel').onclick=()=>{$('prefs').hidden=true;binding=-1};
 document.addEventListener('keydown',e=>{

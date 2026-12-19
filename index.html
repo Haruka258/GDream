@@ -4,7 +4,7 @@
 <header><strong><i>◢◢</i> G<em>Dream</em></strong><span id="online">连接 Bestdori…</span>
 <div id="powerSlot"><div id="power" hidden>
 <div><b id="stamina"></b>　<b id="stars"></b><small id="regen"></small></div>
-<select id="boost" aria-label="本局体力消耗" title="打完整曲且得分大于 0 才扣体力，重开默认免费">
+<select id="boost" aria-label="本局体力消耗" title="打完整曲且得分大于 0 才扣体力，未通关重试保留选择">
 <option value="0">免费演奏</option>
 </select></div></div><button id="recruit" hidden>✦ 招募</button><button id="settings">⚙　演奏设置</button></header>
 <div id="duoBar" hidden><span id="dLeft"></span><b id="dLink">VS</b><span id="dRight"></span><select id="dMode" aria-label="双人模式"><option value="pk">双人 PK</option><option value="coop">双人协奏</option></select><small id="dTip"></small></div>
@@ -17,21 +17,21 @@
 <div id="art"><img id="cover" alt="歌曲封面"></div>
 <h1 id="title"></h1><div id="artist"></div>
 <div id="levels"></div>
-<p id="status"></p><button disabled id="go">开始演奏　▶</button>
+<p id="status"></p><div class="song-actions"><button disabled id="listenSong">试听歌曲　♪</button><button disabled id="go">开始演奏　▶</button></div>
 <div id="mapping"></div></aside></section>
 <footer>GDream　 /　 KEYBOARD RHYTHM GAME <span>曲库数据 · Bestdori!</span></footer></main>
 <canvas hidden id="stage"></canvas>
 <div hidden id="duoModal"><div class="panel">
-<b id="dBadge">GDREAM　/　DUO</b><h2 id="dTitle"></h2><p id="dTrack"></p>
+<button type="button" class="menuX" id="duoX" aria-label="取消或返回选曲">×</button><b id="dBadge">GDREAM　/　DUO</b><h2 id="dTitle"></h2><p id="dTrack"></p>
 <div id="dPair"></div><div id="dSync"></div><p id="dDetail"></p>
 <div id="dPower"></div><p hidden class="payout" id="duoReward"></p>
 <button class="primary" id="dAccept" hidden>准备</button>
 <button id="dReturn">取消选曲</button>
 </div></div>
-<div hidden id="overlay"><div class="panel"><h2 id="heading"></h2><div id="report"></div><p hidden class="payout" id="reward"></p><p hidden id="rankNotice" role="status"></p><button hidden id="resultRanks">本服排行</button><button id="resume">继续</button><button id="retry">重新演奏</button><button id="back">返回曲库</button></div></div>
+<div hidden id="overlay"><div class="panel"><button type="button" class="menuX" id="overlayX" aria-label="关闭面板">×</button><h2 id="heading"></h2><div id="report"></div><p hidden class="payout" id="reward"></p><p hidden id="rankNotice" role="status"></p><button hidden id="resultRanks">本服排行</button><button id="resume">继续</button><button id="retry">重新演奏</button><button id="back">返回曲库</button></div></div>
 <div hidden id="ranks" role="dialog" aria-modal="true" aria-label="本服排行">
 <div class="panel">
-<div class="line"><h2>本服排行</h2><button id="closeRanks">关闭</button></div>
+<div class="line"><h2>本服排行</h2><button type="button" class="menuX" id="closeRanks" aria-label="关闭排行">×</button></div>
 <p id="rankSong"></p>
 <div class="line"><button id="standardRank">普通生命</button><button id="practiceRank">无限生命</button><button id="refreshRank">刷新</button></div>
 <p id="rankMine" role="status"></p>
@@ -39,7 +39,7 @@
 <p id="rankRule"></p>
 </div></div>
 <div hidden id="prefs"><form class="panel" id="form">
-<h2>演奏设置</h2>
+<button type="button" class="menuX" id="prefsX" aria-label="取消设置">×</button><h2>演奏设置</h2>
 <button type="button" id="openDrawRules" hidden>招募与兑换规则</button>
 <details id="energyRules" hidden><summary>体力与星石规则</summary>
 <p id="ruleInfo"></p><div id="ruleFields"></div>
@@ -53,7 +53,8 @@
 <label>谱面延迟（毫秒）<input type="number" id="offset" min="-3000" max="3000" required></label>
 <label class="soloOnly">无限生命<input type="checkbox" role="switch" id="infiniteLife"></label>
 <label>打击音效<input type="checkbox" role="switch" id="sfxEnabled"></label>
-<label>音乐音量<input type="range" id="volume" max="100"></label>
+<label>菜单音乐音量<input type="range" id="menuVolume" max="100"></label>
+<label>演奏音乐音量<input type="range" id="volume" max="100"></label>
 <label>打击音量<input type="range" id="sfx" max="100"></label>
 <label>打击音类型<select id="voice"><option value="tap">普通键</option><option value="flick">滑键</option><option value="head">长条起点</option><option value="mid">长条节点</option><option value="tail">长条尾键</option><option value="empty">空按</option></select></label>
 <button type="button" id="listen">试听打击音</button>
@@ -61,7 +62,15 @@
 <button type="button" id="clearVoice">恢复此音效</button>
 <input hidden type="file" id="samples" multiple accept="audio/*">
 <p id="sampleInfo" role="status"></p>
-<small>单文件替换所选音效，多选按 tap、flick、head、mid、tail、empty 文件名匹配。音效单独保存，立即生效。</small>
+<div hidden id="samplePicker">
+<small>将 WAV、OGG、MP3 放到本机 <b>garrysmod/data/gdream/hitsounds/</b> 后刷新。</small>
+<label>本机音效<select id="sampleList"></select></label>
+<button type="button" id="sampleRefresh">刷新列表</button>
+<button type="button" class="primary" id="sampleApply">应用到当前键音</button>
+<button type="button" id="sampleBatch">按文件名批量导入</button>
+<button type="button" id="sampleFile">系统选文件</button>
+</div>
+<small>每个文件最多 4 MB、5 秒。单个替换当前音效，批量按 tap、flick、head、mid、tail、empty 文件名匹配。立即生效。</small>
 <div class="soloOnly"><p>判定窗口 ± 毫秒，超出 BAD 到 MISS 窗口内点击计 MISS</p><div id="windows"></div>
 <label>谱面来源<select id="source"><option value="official">Bestdori</option><option value="post">社区帖子 ID</option><option value="custom">本地 / 自定义网址</option></select></label>
 <label>社区帖子 ID<input id="post" pattern="[0-9]*"></label>
@@ -69,5 +78,5 @@
 <p>音频路径（与谱面独立，社区请自行匹配）</p><input id="audio">
 <p>可用 {songId}、{difficulty}、{pad}、{postId}。</p>
 </div><button type="button" id="cancel">取消</button><button type="button" id="reset">恢复默认</button><button class="primary">保存</button></form></div>
-<script src="engine.js"></script><script src="sounds.js"></script><script src="app.js"></script><script src="samples.js"></script><script src="energy.js"></script><script src="scores.js"></script><script src="duo.js"></script><script src="stage.js"></script>
-<link rel="stylesheet" href="recruit.css"><script src="pools.js"></script><script src="recruit.js"></script><script src="five.js"></script><script src="banners.js"></script></body></html>
+<script src="engine.js"></script><script src="sounds.js"></script><script src="app.js"></script><script src="energy.js"></script><script src="scores.js"></script><script src="duo.js"></script><script src="stage.js"></script>
+<link rel="stylesheet" href="recruit.css"><script src="pools.js"></script><script src="recruit.js"></script><script src="five.js"></script><script src="ready.js"></script><script src="banners.js"></script><script src="samples.js"></script></body></html>

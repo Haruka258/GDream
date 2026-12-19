@@ -2,6 +2,7 @@
 // This JSON block is also embedded into the Lua addon by cabinet/bundle.py.
 // Entries are [default, minimum, maximum, label, decimal places].
 const recruitSpec={
+  "announceTemplate":"[GDream] {玩家} 招募到了 ★★★★★ {卡名}",
   "fields":{
     "region":[3,0,4,"Bestdori 区服"],
     "gacha":[1762,1,9999999,"Bestdori 卡池 ID"],
@@ -26,16 +27,26 @@ const recruitSpec={
 
 (()=>{
   const {fields}=recruitSpec;
+  const defaultTemplate=recruitSpec.announceTemplate;
+  const tokens=['玩家','卡名','卡池','区服','数量','抽数','星石'];
+  function templateError(text){
+    if(!text.trim()||text.length>96||/[\x00-\x1f\x7f]/.test(text))return '通报模板请填写 1～96 个字符，不能换行';
+    const rest=text.replace(/\{([^{}]+)\}/g,(tag,key)=>tokens.includes(key)?'':tag);
+    return /[{}]/.test(rest)?'通报模板中有不支持的字段，请用下方按钮插入':'';
+  }
   const local=!window.gdreamFetch;
   const now=()=>Math.floor(Date.now()/1000);
   const rates=r=>[10000- Math.round((r.p3+r.p4+r.p5)*100),...[r.p3,r.p4,r.p5].map(v=>Math.round(v*100))];
   const validate=r=>{
+    if(r.announceTemplate!==undefined&&templateError(r.announceTemplate))return templateError(r.announceTemplate);
     for(const [k,[,lo,hi,name,d]] of Object.entries(fields)){
       const n=r[k], scale=d?100:1;
       if(!Number.isFinite(n)||n<lo||n>hi||Math.round(n*scale)/scale!==n)
         return name+' 需在 '+lo+'～'+hi+' 之间，'+(d?'最多两位小数':'只允许整数');
     }
-    return rates(r)[0]<0?'三星、四星、五星概率之和不能超过 100%':'';
+    if(rates(r)[0]<0)return '三星、四星、五星概率之和不能超过 100%';
+    if(r.pools!==undefined&&(!Array.isArray(r.pools)||!r.pools.length||r.pools.length>16||r.pools.some(p=>!Number.isInteger(+p.region)||+p.region<0||+p.region>4||!Number.isInteger(+p.gacha)||+p.gacha<1)||new Set(r.pools.map(p=>p.region+':'+p.gacha)).size!==r.pools.length||!r.pools.some(p=>+p.region===+r.region&&+p.gacha===+r.gacha)))return '同时开放卡池格式无效';
+    return '';
   };
   const settings=raw=>Object.fromEntries(Object.entries(fields).map(([k,f])=>[k,raw&&k in raw?raw[k]:f[0]]));
   // Browser-only sandbox. No import path exists from here into the Lua service.
@@ -44,17 +55,28 @@ const recruitSpec={
     const saved=JSON.parse(localStorage.getItem(energy.key)||'null')||{energy:w.energy,stars:0,anchor:time};
     const a=saved.album||{rev:0,total:0,tickets:0,logs:[]};
     const r=settings(saved.drawRules),version=saved.drawVersion||0;
+    r.announceTemplate=saved.drawRules?.announceTemplate||defaultTemplate;
+    const selectedGacha=Number(req.gacha||r.gacha),selectedRegion=Number(req.region??r.region);
+    r.pools=saved.drawPools||(saved.drawRules&&saved.drawRules.pools)||[{region:r.region,gacha:r.gacha}];
+    const active={...r,gacha:selectedGacha,region:selectedRegion};
     const best=a.best||(a.best={});
     let pool=null;
-    if(req.op==='view'&&snapshot&&snapshot.id===r.gacha&&snapshot.region===r.region){
-      saved.bestPool=snapshot;
+    const snapshots=saved.poolSnapshots||(saved.poolSnapshots={});
+    const poolKey=selectedRegion+':'+selectedGacha;
+    if(req.op==='view'&&snapshot&&snapshot.id===selectedGacha&&snapshot.region===selectedRegion){
+      snapshots[poolKey]=snapshot;
+      if(selectedGacha===r.gacha&&selectedRegion===r.region)saved.bestPool=snapshot;
       localStorage.setItem(energy.key,JSON.stringify(saved));
     }
-    if(saved.bestPool&&saved.bestPool.id===r.gacha&&saved.bestPool.region===r.region){
-      try{pool=bestPools.build(saved.bestPool,r,rates(r))}
+    const cachedPool=snapshots[poolKey]||(saved.bestPool&&saved.bestPool.id===selectedGacha&&saved.bestPool.region===selectedRegion?saved.bestPool:null);
+    if(cachedPool){
+      try{pool=bestPools.build(cachedPool,active,rates(active))}
       catch(e){loadError=e.message}
     }
-    const out={account:a,wallet:w,rules:r,version,bd:pool&&pool.meta};
+    const pityKey=selectedRegion+':'+selectedGacha;
+    if(!a.bdMissesByPool){a.bdMissesByPool={};if(a.bdMisses)a.bdMissesByPool[r.region+':'+r.gacha]=a.bdMisses}
+    a.bdMisses=a.bdMissesByPool[pityKey]||0;
+    const out={account:a,wallet:w,rules:active,baseRules:r,version,bd:pool&&pool.meta,pools:r.pools};
     const fail=error=>({...out,error});
     if(req.op==='view')return pool?out:fail(loadError||'network');
     if(req.op==='collection')return {...out,collection:bestPools.collection(best,pool,req)};
@@ -65,14 +87,16 @@ const recruitSpec={
     if(req.version!==version)return fail('stale');
     if(req.op==='save'){
       if(validate(req.rules))return fail('invalid');
+      const next={...req.rules};next.pools=next.pools||r.pools;
       const keep=snapshot||saved.bestPool;
-      bestPools.build(keep,req.rules,rates(req.rules));
-      localStorage.setItem(energy.key,JSON.stringify({...saved,bestPool:keep,drawRules:req.rules,drawVersion:version+1}));
+      bestPools.build(keep,next,rates(next));
+      snapshots[next.region+':'+next.gacha]=keep;
+      localStorage.setItem(energy.key,JSON.stringify({...saved,bestPool:keep,poolSnapshots:snapshots,drawRules:next,drawPools:next.pools,drawVersion:version+1}));
       return sandbox({op:'view'});
     }
     if(!r.enabled)return fail('disabled');
-    if(!pool||req.rev!==a.rev||req.gacha!==r.gacha)return fail('stale');
-    const rec={time,gacha:r.gacha,region:r.region,items:[],price:0,vouchers:0,rev:a.rev+1,version};
+    if(!pool||req.rev!==a.rev||req.gacha!==selectedGacha)return fail('stale');
+    const rec={time,gacha:selectedGacha,region:selectedRegion,items:[],price:0,vouchers:0,rev:a.rev+1,version};
     if(req.op==='exchange'){
       if(!r.exchange||a.tickets<r.exchange)return fail('tickets');
       if(best['b'+req.card]||!pool.entries.some(x=>x.id===req.card&&x.star===5))return fail('invalid');
@@ -85,9 +109,9 @@ const recruitSpec={
       let highest=0;
       for(let i=1;i<=req.count;i++){
         const min=i===10&&highest<r.floor?r.floor:2;
-        const misses=a.bdMisses||0;
+        const misses=a.bdMissesByPool[pityKey]||0;
         const {id,star,up}=pool.pick(pool.meta.five&&r.pity&&misses+1>=r.pity?5:min);
-        if(pool.meta.five)a.bdMisses=star===5?0:misses+1;
+        if(pool.meta.five)a.bdMissesByPool[pityKey]=star===5?0:misses+1;
         highest=Math.max(highest,star);
         const key='b'+id,old=best[key],dup=old?r['dup'+star]:undefined;
         best[key]=[star,(old?old[1]:0)+1];
@@ -99,6 +123,7 @@ const recruitSpec={
     a.rev++;a.tickets+=rec.vouchers;
     rec.balance=w.stars-=rec.price;
     a.logs.unshift(rec);a.logs.length=Math.min(100,a.logs.length);
+    a.bdMisses=a.bdMissesByPool[pityKey]||0;
     localStorage.setItem(energy.key,JSON.stringify({...saved,stars:w.stars,album:a}));
     return {...out,receipt:rec};
   }
@@ -110,7 +135,7 @@ const recruitSpec={
   dialog.innerHTML=`
     <div class="rc-shell">
       <div class="rc-head"><div><b>GDREAM　/　SCOUT</b><h2>招募中心</h2></div>
-      <div id="rcFunds"></div><button id="rcClose">返回</button></div>
+      <div id="rcFunds"></div><button type="button" class="menuX" id="rcClose" aria-label="关闭招募">×</button></div>
       <div class="rc-nav">
         <button data-tab="pool">卡池</button><button data-tab="album">我的图鉴</button>
         <button data-tab="history">招募记录</button><button data-tab="rules">规则设置</button>
@@ -175,7 +200,9 @@ const recruitSpec={
           const bytes=new Uint8Array(await response.arrayBuffer());
           let binary='';
           for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
-          return 'data:image/webp;base64,'+btoa(binary);
+          const mime=bytes[0]===0xff&&bytes[1]===0xd8?'image/jpeg':
+            bytes[0]===0x89&&bytes[1]===0x50&&bytes[2]===0x4e&&bytes[3]===0x47?'image/png':'image/webp';
+          return 'data:'+mime+';base64,'+btoa(binary);
         }catch(e){return null}
       }
       try{
@@ -254,6 +281,16 @@ const recruitSpec={
   }
   function showPool(){
     const {rules:r,wallet:w}=data;
+    const poolList=data.pools||r.pools||[{region:r.region,gacha:r.gacha}];
+    if(poolList.length>1){
+      const picker=box(body,'rc-pool-tabs');
+      el('b','同时开放卡池',picker);
+      poolList.forEach(p=>button(picker,(bestPools.regions[p.region]||'区服')+' #'+p.gacha,null,()=>{
+        if(p.gacha===r.gacha&&p.region===r.region)return;
+        requestDraw({op:'view',gacha:+p.gacha,region:+p.region});
+      }).className=p.gacha===r.gacha&&p.region===r.region?'primary':'');
+      el('small','每个卡池独立累计五星保底。',picker);
+    }
     if(!data.bd){
       el('p',regionName(r)+' 暂未加载，可重试或在规则设置中检查卡池。',body);
       button(body,'重新加载卡池','rcReload',()=>open('pool'));
@@ -304,6 +341,34 @@ const recruitSpec={
   }
   // Playback consumes the settled receipt only. No draw, RNG or wallet writes.
   let show;
+  const gachaPerfCapacity=360,gachaPerfAt=new Float64Array(gachaPerfCapacity),gachaPerfGap=new Float64Array(gachaPerfCapacity);
+  let gachaPerfIndex=0,gachaPerfCount=0;
+  function watchGacha(root){
+    let previous=0;
+    function sample(ts){
+      if(!root.isConnected||!show||show.root!==root)return;
+      gachaPerfAt[gachaPerfIndex]=ts;gachaPerfGap[gachaPerfIndex]=previous?ts-previous:0;
+      previous=ts;gachaPerfIndex=(gachaPerfIndex+1)%gachaPerfCapacity;
+      gachaPerfCount=Math.min(gachaPerfCount+1,gachaPerfCapacity);
+      requestAnimationFrame(sample);
+    }
+    requestAnimationFrame(sample);
+  }
+  window.gdreamGachaPerfSnapshot=()=>{
+    const start=gachaPerfCount===gachaPerfCapacity?gachaPerfIndex:0,gaps=[];
+    for(let i=0;i<gachaPerfCount;i++){
+      const gap=gachaPerfGap[(start+i)%gachaPerfCapacity];if(gap>0)gaps.push(gap);
+    }
+    const percentile=p=>{
+      if(!gaps.length)return 0;
+      const values=gaps.slice().sort((a,b)=>a-b);
+      return +values[Math.min(values.length-1,Math.floor((values.length-1)*p))].toFixed(2);
+    };
+    const windowMs=gachaPerfCount>1?Math.round(gachaPerfAt[(start+gachaPerfCount-1)%gachaPerfCapacity]-gachaPerfAt[start]):0;
+    return {active:!!(show&&show.root.isConnected),windowMs,frames:gaps.length,
+      rafP50:percentile(.5),rafP95:percentile(.95),rafMax:percentile(1),
+      over25:gaps.filter(x=>x>25).length,over50:gaps.filter(x=>x>50).length};
+  };
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   function stopShow(){
     if(!show)return;
@@ -315,11 +380,13 @@ const recruitSpec={
   }
   function playShow(rec,top){
     if(show||dialog.hidden)return;
-    const root=box(document.body,'sc-show star'+top);
+    const gmod=!!window.gdream;
+    const root=box(document.body,'sc-show star'+top+(gmod?' gd-gmod':''));
     root.id='rcShow';root.setAttribute('role','dialog');root.setAttribute('aria-modal','true');
     root.setAttribute('aria-label','招募演出');
     const timers=new Set(),items=rec.items;
-    let index=-1,auto=true,advance,finishAt=0;
+    // 抽卡演出默认手动推进：玩家先点票券撕开，再点“下一张/查看结果”。
+    let index=-1,auto=false,advance,finishAt=0;
     function later(fn,ms){
       const t=setTimeout(()=>{timers.delete(t);fn()},ms);
       timers.add(t);return t;
@@ -330,15 +397,15 @@ const recruitSpec={
     immersive(true);
     const rig=box(root,'sc-rig');
     rig.setAttribute('aria-hidden','true');
-    for(let i=0;i<6;i++){
+    for(let i=0;i<(gmod?3:6);i++){
       const beam=box(rig,'sc-beam');
-      beam.style.left=(7+i*17)+'%';
+      beam.style.left=(gmod?20+i*30:7+i*17)+'%';
       beam.style.animationDelay=(-i*.59)+'s';
     }
     for(const side of ['left','right'])box(rig,'sc-stack '+side);
     box(rig,'sc-deck','★');
     const crowd=box(rig,'sc-crowd');
-    for(let i=0;i<56;i++){
+    for(let i=0;i<(gmod?24:56);i++){
       const glow=box(crowd,'sc-stick');
       glow.style.height=(3+i*31%9)+'vh';
       glow.style.animationDelay=(-i*.39)+'s';
@@ -346,15 +413,16 @@ const recruitSpec={
     const scene=box(root,'sc-scene');
     const hud=box(root,'sc-hud');
     const count=box(hud,'sc-count');
-    const mode=button(hud,'自动播放','rcAuto',()=>{
+    const mode=button(hud,'开启自动播放','rcAuto',()=>{
       auto=!auto;syncAuto();
-      mode.textContent=auto?'自动播放':'手动继续';
+      mode.textContent=auto?'关闭自动播放':'开启自动播放';
       nextButton.focus({preventScroll:true});
     });
     button(hud,'跳过演出  »','rcSkip',stopShow);
     const progress=box(root,'sc-progress');
     const ticks=items.map(()=>box(progress,''));
-    const nextButton=button(root,'','rcNext',next);
+    const advanceShow=()=>root.dataset.phase==='opening'?show.tear():next();
+    const nextButton=button(root,'','rcNext',advanceShow);
     nextButton.className='sc-next';
     function syncAuto(){
       mode.setAttribute('aria-pressed',String(auto));
@@ -385,10 +453,11 @@ const recruitSpec={
       box(stub,'sc-time',time);
       box(stub,'sc-seat','ALL STANDING');
       box(scene,'sc-cut','TOUCH TO CUT');
-      nextButton.textContent='直接揭晓　›';
+      nextButton.textContent='手动撕票　✂';
       function tear(){
         if(root.dataset.phase!=='opening')return;
         root.dataset.phase='cut';
+        nextButton.textContent='查看卡片　›';
         cue('flick',0);cue('head',520);cue('tail',1140);
         finishAt=performance.now()+1850;
         syncAuto();
@@ -410,7 +479,7 @@ const recruitSpec={
       const item=items[index],{id,star}=item;
       show.music.duck(false);
 
-      root.dataset.phase='reveal';root.className='sc-show star'+star;
+      root.dataset.phase='reveal';root.className='sc-show star'+star+(gmod?' gd-gmod':'');
       count.textContent='LIVE  /  '+String(index+1).padStart(2,'0')+'  /  '+String(items.length).padStart(2,'0');
       ticks[index].className='star'+star;
       scene.textContent='';
@@ -468,7 +537,7 @@ const recruitSpec={
           image.alt='#'+id;image.src=url;
         });
         const sparks=box(shot,'sc-sparks');
-        for(let i=0;i<(rare?32:12);i++){
+        for(let i=0;i<(rare?(gmod?16:32):(gmod?8:12));i++){
           const spark=box(sparks,'','✦');
           spark.style.cssText='left:'+((i*37+7)%100)+'%;top:'+((i*47+3)%98)+'%;animation-delay:'+(i%9)*.105+'s';
         }
@@ -491,7 +560,8 @@ const recruitSpec={
         syncAuto();
       }
     }
-    show={root,timers,next,music:fiveShow.soundtrack()};
+    show={root,timers,next:advanceShow,music:fiveShow.soundtrack()};
+    gachaPerfIndex=gachaPerfCount=0;watchGacha(root);
     nextButton.focus({preventScroll:true});
     if(top>=3&&!reduced.matches&&typeof fiveShow!=='undefined')fiveShow.warm(items);
     intro();
@@ -573,17 +643,48 @@ const recruitSpec={
     if(data.more&&logs.length)button(nav,'更早的记录','rcOlder',()=>history(logs[logs.length-1].rev));
   }
   function showRules(){
+    const configured=data.baseRules||data.rules;
     const can=data.wallet.admin;
     el('p',local?'本地试玩规则，只保存在当前浏览器。':can?'保存后对全服立即生效，保留原有卡册和保底进度。':'本服招募规则，仅服主或超级管理员可修改。',body);
     const form=box(body,'rc-fields');
-    const chooser=box(form,'bd-chooser');
-    const search=el('input','',chooser);search.id='bdSearch';search.placeholder='搜索名称或 ID，可选择历史卡池';
-    const select=el('select','',chooser);select.id='bdList';select.setAttribute('aria-label','Bestdori 招募目录');
+    // The first entry is the default. Browsing never edits the saved pool or the draft.
+    const same=(a,b)=>+a.region===+b.region&&+a.gacha===+b.gacha;
+    const pools=[configured,...(configured.pools||[]).filter(p=>!same(p,configured))]
+      .map(p=>({region:+p.region,gacha:+p.gacha}));
+    const chooser=box(form,'bd-chooser');chooser.hidden=!can;
+    const filters=box(chooser,'bd-filters');
+    const region=el('select','',filters);region.id='rc_region';region.setAttribute('aria-label','选池区服');
+    bestPools.regions.forEach((name,i)=>el('option',name,region).value=i);
+    region.value=configured.region;
+    const search=el('input','',filters);search.id='bdSearch';search.placeholder='搜索名称或 ID';
+    const picker=box(chooser,'bd-picker');
+    const select=el('select','',picker);select.id='bdList';select.setAttribute('aria-label','Bestdori 招募目录');
+    const add=button(picker,'＋ 添加卡池','bdAdd',()=>{
+      if(add.disabled)return;
+      pools.push(candidate());renderPools();preview();
+    });
+    add.className='primary';
     const info=el('p','',chooser);
-    let browseStarted=false,seq=0;
+    const manual=el('details','',chooser);
+    el('summary','手动输入 ID',manual);
+    const id=el('input','',manual);Object.assign(id,{id:'rc_gacha',type:'number',min:1,max:9999999,placeholder:'卡池 ID'});
+    const candidate=()=>({region:+region.value,gacha:id.valueAsNumber});
+    let seq=0,nameOf=()=>'';
+    function updateAdd(){
+      const p=candidate(),exists=pools.some(x=>same(x,p)),full=pools.length>=16;
+      add.disabled=!Number.isInteger(p.gacha)||p.gacha<1||p.gacha>9999999||exists||full;
+      add.textContent=exists?'已添加':full?'已满 16 池':'＋ 添加卡池';
+    }
+    function choose(value){
+      id.value=value;seq++;updateAdd();
+      if(value)inspect();
+      else info.textContent='选择卡池后可预览概率。';
+    }
+    id.oninput=()=>{select.value='';seq++;updateAdd();info.textContent='点击预览核对所选卡池。'};
+    region.onchange=()=>choose('');
     async function inspect(){
-      const r=read(),token=++seq;
-      if(!Number.isInteger(r.gacha)||r.gacha<1||r.gacha>9999999)return;
+      const r=candidate(),token=++seq;
+      if(!Number.isInteger(r.gacha)||r.gacha<1||r.gacha>9999999){info.textContent='请先选择卡池。';return}
       info.textContent='读取区服数据…';
       try{
         const snap=await bestPools.load(r);
@@ -595,9 +696,39 @@ const recruitSpec={
     button(chooser,'预览该池','bdPreview',inspect);
     const refresh=el('input','',el('label','保存时重新获取本期数据',chooser));refresh.type='checkbox';
     const remaining=el('p','',body);
+    const list=box(form,'bd-pools');list.id='rc_pools';list.setAttribute('aria-live','polite');
+    const editor=box(form,'rc-template');
+    const label=el('label','五星通报模板',editor);
+    const template=el('input','',label);
+    Object.assign(template,{id:'rc_announceTemplate',maxLength:96,value:configured.announceTemplate||defaultTemplate});
+    const tools=box(editor,'rc-tags');
+    for(const key of tokens)button(tools,'{'+key+'}',null,()=>{
+      template.setRangeText('{'+key+'}',template.selectionStart,template.selectionEnd,'end');
+      template.focus();preview();
+    });
+    button(tools,'恢复默认模板','rcDefaultTemplate',()=>{template.value=defaultTemplate;preview()});
+    const sample=el('small','',editor);
+    template.oninput=preview;
+    function renderPools(){
+      list.textContent='';
+      el('b','开放卡池　'+pools.length+' / 16'+(can?'　·　保存规则后生效':''),list);
+      pools.forEach((p,i)=>{
+        const row=box(list,'bd-pool');
+        el('span',regionName(p)+'　'+nameOf(p),row);
+        if(!i)el('strong','主池',row);
+        else if(can)button(row,'设为主池',null,()=>{
+          pools.unshift(...pools.splice(i,1));renderPools();preview();
+        });
+        if(can&&pools.length>1)button(row,'移除',null,()=>{
+          pools.splice(i,1);renderPools();preview();
+        });
+      });
+      updateAdd();
+    }
     function read(){
-      const r={};
+      const r={...pools[0],pools,announceTemplate:template.value.trim()};
       for(const k in fields){
+        if(k==='region'||k==='gacha')continue;
         const e=$('rc_'+k);
         r[k]=e.type==='number'?e.valueAsNumber:+e.value;
       }
@@ -605,37 +736,35 @@ const recruitSpec={
     }
     function preview(){
       const r=read(),error=validate(r);
+      editor.hidden=!can;
+      const example={玩家:'玩家昵称',卡名:'「五星卡名」',卡池:nameOf(r)||regionName(r),区服:bestPools.regions[r.region],数量:1,抽数:10,星石:r.ten};
+      sample.textContent=templateError(r.announceTemplate)||('预览（十连出 1 张五星） · '+r.announceTemplate.replace(/\{([^{}]+)\}/g,(_,key)=>example[key]));
+      sample.classList.toggle('rc-error',!!templateError(r.announceTemplate));
       const native=r.native;
       for(const k of ['p5','p4','p3'])$('rc_'+k).parentElement.hidden=!!native;
-      chooser.hidden=!can;
-      if(!chooser.hidden&&!browseStarted){
-        browseStarted=true;
-        bestPools.browse({search,select,info,region:$('rc_region'),id:$('rc_gacha'),preview:inspect});
-      }
       remaining.textContent=error||(native?'星级概率采用所选区服的卡池数据。':'二星概率自动补足至 100%　·　当前 '+rates(r)[0]/100+'%');
       remaining.classList.toggle('rc-error',!!error);
     }
     for(const [k,[,min,max,label,d]] of Object.entries(fields)){
+      if(k==='region'||k==='gacha')continue;
       const row=el('label',label,form);
-      const choices=({region:bestPools.regions,native:['自定义','按卡池数据']})[k]||(max===1?['关','开']:null);
+      const choices=k==='native'?['自定义','按卡池数据']:max===1?['关','开']:null;
       const e=el(choices?'select':'input','',row);
       e.id='rc_'+k;e.disabled=!can;
       if(choices)choices.forEach((name,i)=>el('option',name,e).value=i);
       else Object.assign(e,{type:'number',step:d?.01:1,min,max});
-      e.value=data.rules[k];
-      e.oninput=()=>{
-        if(k==='gacha'||k==='region'){seq++;info.textContent='点击预览核对所选卡池。'}
-        preview();
-      };
-      if(k==='up')form.appendChild(chooser);
+      e.value=configured[k];
+      e.oninput=preview;
     }
-    preview();
+    form.appendChild(editor);
+    renderPools();preview();
+    if(can)bestPools.browse({search,select,info,region,choose,ready:lookup=>{nameOf=lookup;renderPools();if(form.isConnected)preview()}});
     el('p','自定义概率最多两位小数。Bestdori 同星级按单卡权重抽取，UP 填 200 即将 UP 卡权重翻倍后重新分配。历史池持续开放到管理员换池。',body);
     el('p','十连前九抽未达标时末抽按达标星级重新分配，权重全零则给最低可用达标星级。无五星池暂停五星保底。',body);
     if(can){
       const actions=box(body,'rc-actions');
       button(actions,'填入默认值','rcReset',()=>{
-        const original=data.rules;data.rules=settings();body.textContent='';showRules();data.rules=original;
+        const original=data.rules,base=data.baseRules;data.rules=settings();data.baseRules=data.rules;body.textContent='';showRules();data.rules=original;data.baseRules=base;
       });
       button(actions,local?'保存本地规则':'保存全服规则','rcSave',()=>{
         const rules=read();
@@ -674,7 +803,7 @@ const recruitSpec={
   window.gdreamRecruitReply=(id,raw)=>reply(id,JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(raw),c=>c.charCodeAt(0)))));
   async function requestDraw(req){
     if(pending)return;
-    if(data)Object.assign(req,{rev:data.account.rev,version:data.version,gacha:data.rules.gacha});
+    if(data)Object.assign(req,{rev:data.account.rev,version:data.version,gacha:req.gacha??data.rules.gacha,region:req.region??data.rules.region});
     const id=++serial;
     pending={op:req.op,id};
     dialog.classList.add('rc-busy');note.textContent=local?'读取存档…':'等待服务器确认…';
@@ -685,6 +814,7 @@ const recruitSpec={
         if(req.op==='save'||req.op==='view'){
           const saved=JSON.parse(localStorage.getItem(energy.key)||'{}');
           const r=req.rules||settings(saved.drawRules),cached=saved.bestPool;
+          if(req.op==='view'){r.gacha=Number(req.gacha||r.gacha);r.region=Number(req.region??r.region)}
           if(req.refresh||!cached||cached.id!==r.gacha||cached.region!==r.region){
             try{snap=await bestPools.load(r,req.refresh)}
             catch(e){

@@ -21,11 +21,11 @@ aside>*{flex-shrink:0}aside{text-align:center;padding:2.5vh 2vw;border:1px solid
 #art{min-height:100px;flex:1;position:relative;margin:6px}#cover{position:absolute;height:100%;max-width:100%;object-fit:contain;left:50%;transform:translateX(-50%);filter:drop-shadow(0 12px 14px #0006);border-radius:8px}
 #levels{gap:5px;margin-top:6px}#levels button{flex:1;font:bold 10px Arial;padding:9px 0;color:var(--c)}#levels strong{display:block;margin-top:5px;font-size:22px}
 #levels .selected{background:var(--c);color:#171427;border-color:transparent}
-#go,.primary{background:#c4ff51;color:#13131e;font-weight:900}#go{font-size:18px;padding:14px}
+#go,.primary{background:#c4ff51;color:#13131e;font-weight:900}#go{font-size:18px;padding:14px}.song-actions{display:flex;gap:8px}.song-actions>*{flex:1}
 #mapping{justify-content:center}kbd{padding:4px 9px;border:1px solid #56546b;color:#bbb8d4;border-radius:5px}
-canvas,#prefs,#overlay{position:fixed;inset:0;width:100%;height:100%}
+canvas,#prefs,#overlay{position:fixed;top:0;right:0;bottom:0;left:0;width:100%;height:100%}
 #prefs,#overlay{background:#09091ace;display:grid;place-items:center}
-.panel{background:#1e1b31;padding:25px;border-radius:18px;width:min(560px,96vw);max-height:95vh;overflow:auto;text-align:center}
+.panel{position:relative;background:#1e1b31;padding:25px;border-radius:18px;width:min(560px,96vw);max-height:95vh;overflow:auto;text-align:center}
 .panel p,label,#report{margin:15px 0;line-height:1.6}label input{width:48%}#windows div{font-size:10px;min-width:0}#windows input,#keys button{padding:8px 3px;text-align:center;flex:1}#report{white-space:pre-line;font:18px/1.8 monospace}
 @media(max-width:760px){section{display:flex;flex-direction:column-reverse;height:auto}article,aside{height:620px}header span,footer{display:none}}
 
@@ -35,7 +35,7 @@ label input[role=switch]::before{content:"";display:block;width:19px;height:19px
 label input[role=switch]:checked{background:#c4ff51}
 label input[role=switch]:checked::before{transform:translateX(21px);background:#191729}
 #openRanks{padding:4px 10px;font-size:13px;color:#c4ff51}
-#ranks{position:fixed;inset:0;display:grid;place-items:center;background:#080518dc;z-index:5}
+#ranks{position:fixed;top:0;right:0;bottom:0;left:0;display:grid;place-items:center;background:#080518dc;z-index:5}
 #ranks .panel{width:min(680px,97vw)}
 #ranks table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
 #ranks th,#ranks td{padding:10px 5px;border-bottom:1px solid #ffffff17;text-align:right}
@@ -53,7 +53,7 @@ label input[role=switch]:checked::before{transform:translateX(21px);background:#
 #dMode{padding:4px 10px;color:#c4ff51}
 .duo section{margin-top:0;height:76vh}
 .duo .soloOnly{display:none}
-#duoModal{position:fixed;inset:0;z-index:8;background:linear-gradient(115deg,#102e40f5,#100c25fa 50%,#451931f5);display:grid;place-items:center}
+#duoModal{position:fixed;top:0;right:0;bottom:0;left:0;z-index:8;background:linear-gradient(115deg,#102e40f5,#100c25fa 50%,#451931f5);display:grid;place-items:center}
 #duoModal .panel{width:min(680px,96vw);border:1px solid #ffffff29;box-shadow:0 30px 60px #0006}
 #dTitle,#dSync{margin-top:10px;font-weight:900;font-style:italic;font-size:32px;color:#c4ff51}
 #dPair{display:flex;gap:16px}
@@ -72,3 +72,11 @@ label input[role=switch]:checked::before{transform:translateX(21px);background:#
 #energyRules input{max-width:100px}
 @media(max-width:960px){#online{display:none}}
 @media(max-width:640px){header{flex-wrap:wrap;height:auto;padding:10px 0}#powerSlot{order:3;width:100%}}
+
+.panel{position:relative}
+#preflight{position:fixed;top:0;right:0;bottom:0;left:0;z-index:99999;background:#0b091bd9;display:grid;place-items:center}
+#preflight b{color:#ff83bf}
+#prePower #power{flex-wrap:wrap;padding:16px;background:#ffffff0b;border-radius:12px}
+#preHint{font-size:13px;color:#c5bfdc}
+button.menuX{width:36px;height:36px;padding:0;flex:none;font:26px/1 sans-serif;border-radius:50%}
+.panel>.menuX{position:absolute;top:10px;right:10px}
