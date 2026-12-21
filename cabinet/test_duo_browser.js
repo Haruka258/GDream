@@ -40,6 +40,8 @@ const path=require('path');
     await a.waitForFunction(()=>messages.length);
     assert.equal((await exchange(1,1)).phase,'offer');
     await b.selectOption('#dPower #boost','3');
+    assert(await b.isChecked('#dPower #infiniteLife'));
+    assert(await b.isDisabled('#dPower #infiniteLife'));
     await b.click('#dAccept');await b.click('#preStart');
     await b.waitForFunction(()=>messages.length);
     assert.equal((await exchange(2,2)).phase,'playing');

@@ -23,9 +23,12 @@ aside>*{flex-shrink:0}aside{text-align:center;padding:2.5vh 2vw;border:1px solid
 #levels .selected{background:var(--c);color:#171427;border-color:transparent}
 #go,.primary{background:#c4ff51;color:#13131e;font-weight:900}#go{font-size:18px;padding:14px}.song-actions{display:flex;gap:8px}.song-actions>*{flex:1}
 #mapping{justify-content:center}kbd{padding:4px 9px;border:1px solid #56546b;color:#bbb8d4;border-radius:5px}
-canvas,#prefs,#overlay{position:fixed;top:0;right:0;bottom:0;left:0;width:100%;height:100%}
-#prefs,#overlay{background:#09091ace;display:grid;place-items:center}
-.panel{position:relative;background:#1e1b31;padding:25px;border-radius:18px;width:min(560px,96vw);max-height:95vh;overflow:auto;text-align:center}
+canvas{position:fixed;top:0;right:0;bottom:0;left:0;width:100%;height:100%}
+#stagePause{position:fixed;right:1.5vw;top:1.5vh;z-index:2;min-height:42px;padding:8px 12px;border:1px solid #c4ff51;color:#c4ff51;background:#15152e;font:bold 15px Arial;touch-action:manipulation}
+@media(max-width:600px){#stagePause{width:42px;padding:0}#stagePause span{display:none}}
+#stage{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+#prefs,#overlay{background:#09091ace}
+.panel{position:relative;background:#1e1b31;padding:25px;border-radius:18px;width:min(560px,96vw);text-align:center}
 .panel p,label,#report{margin:15px 0;line-height:1.6}label input{width:48%}#windows div{font-size:10px;min-width:0}#windows input,#keys button{padding:8px 3px;text-align:center;flex:1}#report{white-space:pre-line;font:18px/1.8 monospace}
 @media(max-width:760px){section{display:flex;flex-direction:column-reverse;height:auto}article,aside{height:620px}header span,footer{display:none}}
 
@@ -35,13 +38,22 @@ label input[role=switch]::before{content:"";display:block;width:19px;height:19px
 label input[role=switch]:checked{background:#c4ff51}
 label input[role=switch]:checked::before{transform:translateX(21px);background:#191729}
 #openRanks{padding:4px 10px;font-size:13px;color:#c4ff51}
-#ranks{position:fixed;top:0;right:0;bottom:0;left:0;display:grid;place-items:center;background:#080518dc;z-index:5}
+#ranks{background:#080518dc;z-index:5}
 #ranks .panel{width:min(680px,97vw)}
 #ranks table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
 #ranks th,#ranks td{padding:10px 5px;border-bottom:1px solid #ffffff17;text-align:right}
 #ranks th{font-size:12px;color:#b6b3ca}
 #ranks td:nth-child(2),#ranks th:nth-child(2){text-align:left;max-width:25vw;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#ranks td:first-child,#ranks th:first-child{text-align:center}
+#ranks .rankNick{display:inline-block;vertical-align:middle;max-width:105px;overflow:hidden;text-overflow:ellipsis}
+#ranks .rankInput{display:inline-block;vertical-align:middle;margin-left:6px;padding:2px 6px;border-radius:5px;background:#ffffff10;color:#cac7df;font-size:11px;line-height:1.4}
+#ranks .rankInput[data-mask="1"]{background:#54dbff1c;color:#87e5ff}
+#ranks .rankInput[data-mask="2"]{background:#ff98cc1c;color:#ffafd7}
+#ranks .rankInput[data-mask="4"]{background:#ffdf781c;color:#ffe092}
+@media(max-width:850px){
+ #ranks .rankNick{display:block;max-width:100%}
+ #ranks .rankInput{margin:3px 0 0;white-space:normal;overflow-wrap:anywhere;padding:1px 3px}
+}
+#ranks td:first-child,#ranks th:first-child{text-align:center;white-space:nowrap}
 #ranks tbody tr:nth-child(-n+3) td:first-child{color:#ffe378;font-weight:bold}
 #ranks .mine{background:#c4ff5114;color:#c4ff51}
 #rankMine,#rankNotice{color:#c4ff51}
@@ -53,7 +65,7 @@ label input[role=switch]:checked::before{transform:translateX(21px);background:#
 #dMode{padding:4px 10px;color:#c4ff51}
 .duo section{margin-top:0;height:76vh}
 .duo .soloOnly{display:none}
-#duoModal{position:fixed;top:0;right:0;bottom:0;left:0;z-index:8;background:linear-gradient(115deg,#102e40f5,#100c25fa 50%,#451931f5);display:grid;place-items:center}
+#duoModal{z-index:8;background:linear-gradient(115deg,#102e40f5,#100c25fa 50%,#451931f5)}
 #duoModal .panel{width:min(680px,96vw);border:1px solid #ffffff29;box-shadow:0 30px 60px #0006}
 #dTitle,#dSync{margin-top:10px;font-weight:900;font-style:italic;font-size:32px;color:#c4ff51}
 #dPair{display:flex;gap:16px}
@@ -66,17 +78,77 @@ label input[role=switch]:checked::before{transform:translateX(21px);background:#
 #stars,.panel .payout{color:#ffdd82}
 #regen{display:block;font-size:11px;margin-top:3px}
 #boost{padding:8px;font-size:13px}
+.playChoices{display:flex;flex-direction:column;min-width:136px}
+.playChoices label{margin:4px 0 0;font-size:13px;line-height:1.2;cursor:pointer;white-space:nowrap}
+.playChoices input[role=switch]{margin:0;width:40px;height:20px;flex:none}
+.playChoices input[role=switch]::before{width:14px;height:14px}
+.playChoices input[role=switch]:checked::before{transform:translateX(20px)}
+.duo .playChoices label{cursor:default}
 #dPower:not(:empty){margin-bottom:16px}
 #energyRules{border:1px solid #54506b;border-radius:10px;padding:12px;margin-top:16px}
 #energyRules summary{cursor:pointer;color:#c4ff51}
 #energyRules input{max-width:100px}
 @media(max-width:960px){#online{display:none}}
-@media(max-width:640px){header{flex-wrap:wrap;height:auto;padding:10px 0}#powerSlot{order:3;width:100%}}
 
-.panel{position:relative}
-#preflight{position:fixed;top:0;right:0;bottom:0;left:0;z-index:99999;background:#0b091bd9;display:grid;place-items:center}
+
+#preflight{z-index:99999;background:#0b091bd9}
+#preAutoRow{margin:10px 0 0;padding:4px 16px;font-weight:bold;cursor:pointer}
+#preAutoRow input{margin:0}
 #preflight b{color:#ff83bf}
 #prePower #power{flex-wrap:wrap;padding:16px;background:#ffffff0b;border-radius:12px}
 #preHint{font-size:13px;color:#c5bfdc}
 button.menuX{width:36px;height:36px;padding:0;flex:none;font:26px/1 sans-serif;border-radius:50%}
 .panel>.menuX{position:absolute;top:10px;right:10px}
+
+/* Keep the scrollbar on the song list page, not on the viewport behind a dialog.
+   CEF 86 ignores inset. Give every modal the same explicit viewport and one
+   shrinkable grid track so long text cannot move the panel off screen. */
+html{overflow:hidden}
+body{height:100vh;overflow:auto}
+#prefs,#overlay,#ranks,#duoModal,#preflight,.rc-check{
+ position:fixed;top:0;right:0;bottom:0;left:0;width:100%;height:100%;
+ display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);
+ align-items:center;justify-items:center
+}
+.panel,.rc-confirm{max-width:calc(100% - 16px);max-height:95%;min-width:0;min-height:0;overflow:auto;overflow-wrap:anywhere;overscroll-behavior:contain}
+.panel>h2:first-of-type{padding:0 30px}
+#power,#mapping,#duoBar{flex-wrap:wrap}
+#power>*{max-width:100%;min-width:0}
+#levels button{overflow:hidden;text-overflow:ellipsis}
+#keys button,kbd{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#dPair strong{font-size:clamp(17px,4vw,26px)}
+@media(min-width:761px){
+ main{padding:0 min(4vw,46px)}
+ section{gap:min(4vw,46px)}
+ aside{padding-left:min(2vw,24px);padding-right:min(2vw,24px)}
+}
+@media(max-width:900px){
+ header{flex-wrap:wrap;height:auto;padding:10px 0}
+ header button{white-space:nowrap}
+ #powerSlot{order:3;width:100%}
+ #mapping{gap:5px}
+ kbd{padding:4px 6px}
+}
+@media(max-width:540px),(max-height:470px){
+ .panel{padding:16px}
+ #prePower #power{padding:10px;gap:8px}
+ .panel p,#report{margin:10px 0}
+ #dTitle,#dSync{font-size:23px}
+ #dPair{gap:6px}
+ #dPair>div{padding:8px}
+ #dPair .line{gap:4px;flex-wrap:wrap}
+ #ranks table{font-size:12px}
+ #ranks th,#ranks td{padding:8px 2px}
+ #ranks .line,#keys,#windows{gap:4px}
+ .panel button:not(.menuX){padding:8px}
+ .panel label select{max-width:58%}
+}
+@media(max-width:420px){
+ #dPair{flex-direction:column}
+ #keys{flex-wrap:wrap}
+ #keys button{flex:1 0 21%}
+ #windows input{padding:7px 0}
+ #ranks .line{flex-wrap:wrap}
+ #ranks td:nth-child(2){max-width:17vw}
+ #levels button{font-size:9px}
+}

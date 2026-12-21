@@ -84,17 +84,24 @@ class Session{
     this.feedback(n,g,delta);
     return g;
   }
-  input(lane,press,t){
+  held(lane){
+    return this.down.has(lane)||(this.config.adjacent&&(this.down.has(lane-1)||this.down.has(lane+1)));
+  }
+  input(lane,press,t,touch=false){
     this.tick(t);
     if(press)this.down.add(lane);else this.down.delete(lane);
-    let best;
+    let best,distance=Infinity;
     const from=noteLowerBound(this.notes,t-this.limit),to=noteUpperBound(this.notes,t+this.limit);
     for(let i=from;i<to;i++){
       const n=this.notes[i];
-      if(n.done||n.lane!==lane||press===(n.kind==='tail'))continue;
+      if(n.done||Math.abs(n.lane-lane)>(this.config.adjacent?1:0)||press===(n.kind==='tail'))continue;
       if(n.hold&&n.kind!=='head'&&!n.hold.active)continue;
-      if(n.flick&&this.config.flick==='shift'&&!this.shift)continue;
-      if(!best||Math.abs(t-n.t)<Math.abs(t-best.t))best=n;
+      if(n.flick&&this.config.flick==='shift'&&!this.shift&&!touch)continue;
+      const dt=Math.abs(t-n.t);
+      // Only break a timing tie by lane, so simultaneous chords keep their own keys.
+      if(dt<distance||(dt===distance&&n.lane===lane&&best.lane!==lane)){
+        best=n;distance=dt;
+      }
     }
     const grade=best?this.hit(best,t-best.t):4;
     this.tick(t);
@@ -103,7 +110,7 @@ class Session{
   tick(t){
     for(const h of this.activeHolds){
       if(!h.active)continue;
-      if(this.down.has(h.lane))h.lost=null;
+      if(this.held(h.lane))h.lost=null;
       else if(h.lost==null)h.lost=t;
       else if(t-h.lost>.11){h.active=false;this.activeHolds.delete(h)}
     }
@@ -117,7 +124,7 @@ class Session{
       if(n.done)continue;
       const h=n.hold;
       if(h&&h.active&&n.kind!=='head'){
-        if(h.active&&n.kind==='mid'&&this.down.has(n.lane)&&t>=n.t&&t-n.t<=this.limit)this.hit(n,0);
+        if(h.active&&n.kind==='mid'&&this.held(n.lane)&&t>=n.t&&t-n.t<=this.limit)this.hit(n,0);
       }
       if(!n.done&&t-n.t>this.limit)this.hit(n,t-n.t,true);
     }

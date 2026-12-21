@@ -5,11 +5,47 @@ const defaults={keys:['KeyD','KeyF','KeyG','Space','KeyH','KeyJ','KeyK'],windows
 defaults.sfx=75;
 defaults.sfxEnabled=true;
 defaults.infiniteLife=false;
+defaults.adjacent=true;
 let cfg={...defaults};
-try{Object.assign(cfg,JSON.parse(localStorage.phase07))}catch(e){}
+const nativePrefs=document.head.getAttribute('data-gdream-prefs');
+let prefsReady=false,pendingPrefs=null;
+window.gdreamPrefsFailed=()=>{
+  const toast=el('div','设置已生效，但本机存档写入失败，请检查存储权限或磁盘空间。',document.body);
+  toast.setAttribute('role','alert');
+  toast.style.cssText='position:fixed;bottom:12px;left:5%;right:5%;padding:12px;background:#561833;color:white;text-align:center;z-index:9999';
+  setTimeout(()=>toast.remove(),6000);
+};
+function savePreferences(){
+  const raw=JSON.stringify(cfg);
+  try{
+    if(nativePrefs===null)localStorage.phase07=raw;
+    else if(!prefsReady)pendingPrefs=raw;
+    else window.gdream.savePrefs(raw);
+  }catch(e){window.gdreamPrefsFailed()}
+}
+window.gdreamPrefsReady=()=>{
+  prefsReady=true;
+  if(pendingPrefs!==null){pendingPrefs=null;savePreferences()}
+};
+try{
+  // The browser retains its original store. Only migrate the old unscoped
+  // DHTML preferences once, never as the defaults for a second account.
+  const raw=nativePrefs?new TextDecoder().decode(Uint8Array.from(atob(nativePrefs),c=>c.charCodeAt(0))):
+    nativePrefs===null||!localStorage.gdreamPrefsMigrated?localStorage.phase07:null;
+  if(raw){
+    const saved=JSON.parse(raw);
+    for(const k of Object.keys(defaults))if(Object.prototype.hasOwnProperty.call(saved,k))cfg[k]=saved[k];
+    if(nativePrefs===''){savePreferences();localStorage.gdreamPrefsMigrated='1'}
+  }
+}catch(e){/* DHTML may deny access to browser storage. Native saving still works. */}
+$('infiniteLife').checked=cfg.infiniteLife;
+$('infiniteLife').onchange=()=>{
+  cfg.infiniteLife=$('infiniteLife').checked;
+  savePreferences();
+};
 const localSlot={id:'local',title:'本地曲目',artist:'Local',levels:diffs.map(()=>'?')};
 let songs=[],song=null,diff=2,page=0,chart,token=0,loading=false,ctx,gain,community;
-let previewSource=null,previewGain=null,previewToken=0,decodedSong=null;
+let previewClip=null,previewSource=null,previewGain=null,previewToken=0,decodedSong=null;
 const cache=new Map();
 async function request(url,binary=false){
   if(!url)throw Error('请配置音频路径');
@@ -18,6 +54,9 @@ async function request(url,binary=false){
   const res=window.gdreamFetch&&url.startsWith('/bd/')?await window.gdreamFetch(url.slice(4)):await fetch(url);
   if(!res.ok)throw Error('请求失败 '+res.status);
   const data=binary?await res.arrayBuffer():await res.json();
+  // songBuffer owns the decoded song. Do not retain a second copy of every
+  // MP3 in the JSON cache in the memory-constrained embedded renderer.
+  if(binary&&window.gdreamFetch)return data;
   if(cache.size>=18)cache.delete(cache.keys().next().value);
   cache.set(k,data);
   return data;
@@ -87,7 +126,7 @@ $('next').onclick=()=>{page++;list();$('list').scrollTop=0};
 async function choose(s,d){
   if(loading)return;
   stopPreview();
-  if(s!==song)decodedSong=null;
+  if(s!==song)decodedSong=previewClip=null;
   const seq=++token;song=s||null;
   $('openRanks').disabled=!song;
   if(s)diff=s.levels[d]?d:s.levels.findIndex(Boolean);
@@ -111,7 +150,7 @@ async function choose(s,d){
     const b=el('button',name.toUpperCase(),$('levels'));b.style.setProperty('--c',['#55e8cf','#68bcff','#ffc663','#ff628f','#c492ff'][i]);
     el('strong',s.levels[i]||'—',b);b.disabled=!s.levels[i];b.onclick=()=>choose(s,i);if(i===diff)b.className='selected';
   });
-  $('mapping').innerHTML='';if(cfg.control==='mouse')el('kbd','鼠标',$('mapping'));else cfg.keys.forEach(k=>el('kbd',keyName(k),$('mapping')));
+  $('mapping').innerHTML='';if(cfg.control!=='keyboard')el('kbd',cfg.control==='touch'?'触摸屏':'鼠标',$('mapping'));else cfg.keys.forEach(k=>el('kbd',keyName(k),$('mapping')));
   $('status').textContent='读取谱面…';
   try{
     const raw=s===community?s.events:await request(path(cfg.source==='custom'&&!window.gdreamVersus?cfg.chart:'/bd/api/charts/{songId}/{difficulty}.json'));
@@ -137,21 +176,45 @@ $('listen').onclick=async()=>{
 async function decodeSong(url){
   await enableAudio();gain.gain.value=cfg.volume/100;
   const bytes=await request(url,true);
-  return new Promise((resolve,reject)=>ctx.decodeAudioData(bytes.slice(0),resolve,reject));
+  return new Promise((resolve,reject)=>ctx.decodeAudioData(window.gdreamFetch?bytes:bytes.slice(0),resolve,reject));
 }
 async function songBuffer(url){
   if(decodedSong&&decodedSong.url===url)return decodedSong.pending||decodedSong.buffer;
+  previewClip=null;
   const entry={url,pending:decodeSong(url)};decodedSong=entry;
   try{entry.buffer=await entry.pending;entry.pending=null;return entry.buffer}
   catch(e){if(decodedSong===entry)decodedSong=null;throw e}
 }
 function songAudioUrl(){return song===community&&cfg.audio===defaults.audio?song.audio:path(cfg.audio)}
+// Never register a partial MP3 as the gameplay buffer. VBR needs a
+// variable number of bytes; use decoded duration to size the next range.
+async function audition(url,seq){
+  if(decodedSong?.url===url||!/^\/bd\/assets\/jp\/sound\/bgm\d+_rip\/bgm\d+\.mp3$/.test(url))return songBuffer(url);
+  if(previewClip?.url===url)return previewClip.buffer;
+  await enableAudio();gain.gain.value=cfg.volume/100;
+  let bytes=new Uint8Array(0),end=480000,buffer;
+  while(seq===previewToken){
+    const start=bytes.length,path=url+'?preview='+start+'-'+(end-1);
+    const res=window.gdreamFetch?await window.gdreamFetch(path.slice(4)):await fetch(path);
+    if(!res.ok)throw Error('请求失败 '+res.status);
+    const part=new Uint8Array(await res.arrayBuffer());
+    if(seq!==previewToken)return;
+    const joined=new Uint8Array(start+part.length);
+    joined.set(bytes);joined.set(part,start);bytes=joined;
+    buffer=await new Promise((ok,fail)=>ctx.decodeAudioData(bytes.slice().buffer,ok,fail));
+    if(buffer.duration>=30||bytes.length<end||end>=1310720)break;
+    end=Math.min(1310720,Math.max(end+32768,Math.ceil(end*32.5/buffer.duration)));
+  }
+  if(seq===previewToken)previewClip={url,buffer};
+  return buffer;
+}
 function stopPreview(){
   previewToken++;
   const source=previewSource,level=previewGain;
   previewSource=previewGain=null;
   if(source){source.onended=null;try{source.stop()}catch(e){}}
   if(level)level.disconnect();
+  if(source)fiveShow.syncMenu();
   $('listenSong').textContent='试听歌曲　♪';
 }
 async function previewSong(){
@@ -160,17 +223,18 @@ async function previewSong(){
   const selected=song,url=songAudioUrl(),seq=++previewToken;
   $('listenSong').disabled=true;$('listenSong').textContent='加载试听…';
   try{
-    const buffer=await songBuffer(url);
+    const buffer=await audition(url,seq);
     if(seq!==previewToken||song!==selected||!chart)return;
     const source=ctx.createBufferSource(),level=ctx.createGain();
     source.buffer=buffer;level.gain.value=.72;source.connect(level);level.connect(gain);
     previewSource=source;previewGain=level;
     source.onended=()=>{
       if(previewSource!==source)return;
-      previewSource=previewGain=null;level.disconnect();$('listenSong').textContent='试听歌曲　♪';
+      previewSource=previewGain=null;level.disconnect();fiveShow.syncMenu();$('listenSong').textContent='试听歌曲　♪';
     };
-    source.start();$('listenSong').textContent='停止试听 ■';
-  }catch(e){if(seq===previewToken){$('status').textContent='试听失败 · '+e.message;$('listenSong').textContent='试听歌曲　♪'}}
+    fiveShow.syncMenu();
+    source.start(0,0,Math.min(30,buffer.duration));$('listenSong').textContent='停止试听 ■';
+  }catch(e){if(seq===previewToken){stopPreview();$('listenSong').disabled=false;$('status').textContent='试听失败 · '+e.message;$('listenSong').textContent='试听歌曲　♪'}}
   finally{if(seq===previewToken)$('listenSong').disabled=false}
 }
 $('listenSong').onclick=previewSong;
@@ -182,7 +246,8 @@ $('go').onclick=async()=>{
   $('listenSong').disabled=true;
   try{
     const buf=await songBuffer(songAudioUrl());
-    if(await readyPanel.ask())start(buf);
+    const mode=await readyPanel.ask();
+    if(mode)start(buf,undefined,mode==='auto');
   }catch(e){$('status').textContent='音频加载失败 · '+e.message}
   finally{loading=false;$('go').disabled=$('settings').disabled=false;$('go').textContent='开始演奏　▶';$('listenSong').disabled=!chart}
 };
@@ -195,15 +260,19 @@ function updateSoundControls(){
   $('listen').disabled=$('sfx').disabled=!$('sfxEnabled').checked;
 }
 $('sfxEnabled').onchange=updateSoundControls;
-$('control').onchange=()=>{$('mouseHint').hidden=$('control').value!=='mouse'};
+$('control').onchange=()=>{
+  $('mouseHint').hidden=$('control').value!=='mouse';
+  $('touchHint').hidden=$('control').value!=='touch';
+};
 function prefs(c){
   $('prefs').hidden=false;binding=-1;draft=c.keys.slice();keyButtons();
   energy.settings();
   for(const k in defaults){
+    if(k==='infiniteLife')continue;
     if(typeof defaults[k]==='boolean')$(k).checked=c[k];
     else if(!Array.isArray(defaults[k]))$(k).value=c[k];
   }
-  $('mouseHint').hidden=c.control!=='mouse';
+  $('control').onchange();
   updateSoundControls();
   $('windows').innerHTML='';
   grades.forEach((g,i)=>{
@@ -231,11 +300,12 @@ $('form').onsubmit=async e=>{
   const c={keys:draft,windows:Array.from($('windows').querySelectorAll('input'),x=>+x.value)};
   if(c.windows.some((x,i)=>i&&x<=c.windows[i-1]))return alert('判定窗口必须递增');
   for(const k in defaults){
+    if(k==='infiniteLife'){c[k]=cfg.infiniteLife;continue}
     if(typeof defaults[k]==='boolean')c[k]=$(k).checked;
     else if(!Array.isArray(defaults[k]))c[k]=typeof defaults[k]==='number'?+$(k).value:$(k).value.trim();
   }
   if(c.source==='post'&&!c.post)return alert('请输入社区帖子 ID');
-  cfg=c;try{localStorage.phase07=JSON.stringify(c)}catch(err){}
+  cfg=c;savePreferences();
   $('cancel').onclick();applySource();
 };
 async function applySource(){
@@ -264,4 +334,3 @@ else if(location.protocol==='file:'){
   if(!song&&cfg.source==='official')$('status').textContent=$('online').textContent;
   $('online').onclick=()=>location.href='http://127.0.0.1:8765/';
 }else catalog();
-

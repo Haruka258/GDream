@@ -27,7 +27,7 @@ const {spawn}=require('child_process'),readline=require('readline');
           const source=fs.existsSync(jpg)?jpg:path.join('gdream_arcade/materials/banners',name);
           return fs.readFileSync(source).toString('base64');
         });
-        await p.exposeFunction('readCard',name=>{
+        await p.exposeFunction('readCard',(name,small)=>{
           const jpg=name.replace(/\.webp$/i,'.jpg');
           const png=name.replace(/\.webp$/i,'.png');
           const candidates=[
@@ -36,7 +36,7 @@ const {spawn}=require('child_process'),readline=require('readline');
             path.join('GMPublisher/gdream_arcade/materials/cards',jpg),
             path.join('gdream_arcade/materials/cards',name)
           ];
-          const source=candidates.find(fs.existsSync);
+          const source=(small?candidates.slice(2):candidates).find(fs.existsSync);
           assert(source,'missing card asset in all package layers: '+name);
           return fs.readFileSync(source).toString('base64');
         });
@@ -52,24 +52,25 @@ const {spawn}=require('child_process'),readline=require('readline');
           return fs.readFileSync(source).toString('base64');
         });
         await p.exposeFunction('readHit',index=>{
-          const files=fs.readdirSync('cabinet/build/qol/acceptance-20261219-finalize')
-            .filter(n=>/^\d+\.mp3$/.test(n)).sort();
+          const files=['118.mp3','2106.mp3'];
           if(index===-1)return JSON.stringify(['tap.mp3','flick.mp3']);
-          const source=path.join('cabinet/build/qol/acceptance-20261219-finalize',files[index-1]);
+          const source=path.join('gdream_arcade/sound/gdream/voice',files[index-1]);
           return fs.readFileSync(source).toString('base64');
         });
         await p.setContent(require('./test_page')());
         await p.evaluate(()=>{
-          window.gdream={recruit:sendDraw};
+          window.gdream={recruit:sendDraw,board(action){if(action!==3)throw Error('unexpected board request')}};
           window.gdreamFetch=async path=>{
             if(path.startsWith('local/banners/'))return new Response(Uint8Array.from(atob(await readBanner(path.slice(14))),c=>c.charCodeAt(0)));
-          if(path==='local/hitsounds')return JSON.parse(await readHit(-1));
+            if(path==='local/hitsounds')return new Response(await readHit(-1));
             if(/^local\/hitsounds\//.test(path)){
               const bytes=Uint8Array.from(atob(await readHit(+path.split('/').pop())),c=>c.charCodeAt(0));
               return new Response(bytes);
             }
-            if(path.startsWith('local/voice/')||/^api\/cards\/\d/.test(path))return new Response(null,{status:404});
+            if(path.startsWith('local/voice/'))return new Response(Uint8Array.from(atob(await readHit(1)),c=>c.charCodeAt(0)));
+            if(/^api\/cards\/\d/.test(path))return new Response(null,{status:404});
             if(path.startsWith('local/five/'))return new Response(Uint8Array.from(atob(await readFive(path.slice(11))),c=>c.charCodeAt(0)));
+            if(path.startsWith('local/thumbs/'))return new Response(Uint8Array.from(atob(await readCard(path.slice(13),true)),c=>c.charCodeAt(0)));
             if(path.startsWith('local/cards/'))return new Response(Uint8Array.from(atob(await readCard(path.slice(12))),c=>c.charCodeAt(0)));
             return new Response(await readBD(path.slice(4)));
           };
@@ -129,9 +130,24 @@ const {spawn}=require('child_process'),readline=require('readline');
         await rows.last().getByText('设为主池').click();
         await select('region',3);assert(await p.isDisabled('#bdAdd'));
         await save();await pool();
-        const tabs=p.locator('.rc-pool-tabs button');
-        assert.deepEqual(await tabs.allTextContents(),['国服 #1762','日服 #2004']);
-        await tabs.last().click();await p.waitForFunction(()=>document.querySelector('.bd-info b')?.textContent.includes('#2004'));
+        await p.waitForSelector('#rcDraw10-1');
+        assert.equal(await p.locator('.rc-pool-tabs').count(),0);
+        const entries=p.locator('.rc-pool-row');
+        assert.deepEqual(await entries.evaluateAll(rows=>rows.map(r=>r.dataset.pool)),['3:1762','0:2004']);
+        assert(await entries.evaluateAll(([a,b])=>a.getBoundingClientRect().bottom<=b.getBoundingClientRect().top));
+        if(embedded){
+          await p.setViewportSize({width:1100,height:1420});
+          await shot(p,'stacked');
+          await p.setViewportSize({width:1366,height:768});
+        }
+        await click('#rcDraw10-1');assert.match(await p.innerText('.rc-confirm b'),/#2004/);
+        await click('#rcCancel');await click('#rcDraw1');assert.match(await p.innerText('.rc-confirm b'),/#1762/);
+        await click('#rcCancel');
+        await click('#rcPoolList-1');await p.waitForSelector('#rcBook_current');
+        await pool();await p.emulateMedia({reducedMotion:'reduce'});
+        await click('#rcDraw1-1');await click('#rcConfirm');await p.waitForSelector('#rcReplay');
+        await click('[data-tab="history"]');
+        await p.waitForFunction(()=>document.querySelector('#rcBody').textContent.includes('#2004'));
         await click('[data-tab="rules"]');await save();
         assert.equal(await rows.count(),2);assert.match(await rows.first().innerText(),/#1762/);
         await p.setViewportSize({width:640,height:720});
@@ -140,14 +156,17 @@ const {spawn}=require('child_process'),readline=require('readline');
         await click('#rcClose');
         if(embedded){
           await p.click('#settings');await p.click('#pick');
-          assert.equal(await p.locator('#samplePicker').isVisible(),false);
+          assert.equal(await p.locator('#samplePicker').isVisible(),true);
           assert.match(await p.innerText('#sampleInfo'),/内置合成音/);
         }
-        await p.close();console.log(embedded?'DHTML/Lua':'Web','PASS: add/remove, default, duplicate, region, persist, switch, reset and layout');
+        await p.close();console.log(embedded?'DHTML/Lua':'Web','PASS: add/remove, default, duplicate, region, persist, stacked pools, reset and layout');
         continue;
       }
       await p.emulateMedia({reducedMotion:'no-preference'});
-      await p.evaluate(()=>{
+      const effect=fs.readFileSync('gdream_arcade/sound/gdream/five.ogg');
+      assert.equal(require('node:crypto').createHash('sha256').update(effect).digest('hex'),
+        'd85435f11504e3028ec17e9717a2bb48d3261eb111c69ee94517d8db76b1b827','unexpected five-star audio fixture');
+      await p.evaluate(fanfare=>{
         window.fiveFrameTimes=[];
         const request=window.requestAnimationFrame.bind(window);
         window.requestAnimationFrame=callback=>request(time=>{
@@ -158,12 +177,31 @@ const {spawn}=require('child_process'),readline=require('readline');
         window.fullscreenLog=[];
         window.bgm=[];window.activeBgm=null;window.fxLog=[];window.sfxLog=[];
         const tracks={120:'select',85:'result',68:'pool',38:'scout'};
+        // The current isolated stinger and the obsolete mixed soundtrack
+        // are BOTH 505/30 s. Tag buffers by the actual shipped bytes, not length.
+        const cue=Uint8Array.from(atob(fanfare),c=>c.charCodeAt(0)),effects=new WeakSet();
+        const decode=BaseAudioContext.prototype.decodeAudioData;
+        BaseAudioContext.prototype.decodeAudioData=function(bytes,...args){
+          const a=new Uint8Array(bytes),match=a.length===cue.length&&a.every((x,i)=>x===cue[i]);
+          const result=decode.call(this,bytes,...args);
+          if(match)result.then(buffer=>effects.add(buffer));
+          return result;
+        };
+        const draw=CanvasRenderingContext2D.prototype.drawImage;
+        CanvasRenderingContext2D.prototype.drawImage=function(...a){
+          if(this.canvas.className==='sc-five'&&a[1]===0&&a[2]===184&&a[3]===96){
+            const j=Math.round((a[5]+a[7]/2+201)/79),event=sfxLog.at(-1);
+            if(event?.key==='start'&&event.stars[j]===undefined)event.stars[j]=ctx.currentTime-event.when;
+          }
+          return draw.apply(this,a);
+        };
         const proto=AudioBufferSourceNode.prototype;
         for(const key of ['start','stop']){
           const original=proto[key];
           proto[key]=function(...args){
-            if(!this.loop&&this.buffer&&Math.abs(this.buffer.duration-505/30)<.01)fxLog.push(key);
-            if(key==='start'&&!this.loop&&this.buffer&&this.buffer.duration<10)sfxLog.push(this.buffer.duration);
+            if(!this.loop&&effects.has(this.buffer))sfxLog.push({key,stars:[],when:args[0],voiceEnd:window.voiceEnd,delay:args[0]-this.context.currentTime});
+            else if(key==='start'&&!this.loop&&this.buffer&&this.buffer.duration<15&&document.querySelector('.sc-five'))window.voiceEnd=args[0]+this.buffer.duration;
+            else if(!this.loop&&this.buffer&&this.buffer.duration>=15)fxLog.push(key);
             if(this.loop){
               const track=tracks[Math.round(this.buffer.duration)];
               if(!track||key==='start'&&activeBgm||key==='stop'&&activeBgm!==track)throw Error('BGM overlap or unknown track');
@@ -181,9 +219,10 @@ const {spawn}=require('child_process'),readline=require('readline');
             return original.apply(this,args);
           };
         }
-        window.gdream=window.gdream||{};
-        window.gdream.immersive=active=>fullscreenLog.push(active);
-      });
+        if(window.gdream)window.gdream.immersive=active=>fullscreenLog.push(active);
+        else new MutationObserver(()=>fullscreenLog.push(document.body.classList.contains('rc-immersive')))
+          .observe(document.body,{attributes:true,attributeFilter:['class']});
+      },effect.toString('base64'));
       const expectTrack=name=>p.waitForFunction(name=>activeBgm===name,name);
       await p.click('#settings');await click('#cancel');await expectTrack('select');
       await click('#recruit');await expectTrack('pool');
@@ -200,7 +239,7 @@ const {spawn}=require('child_process'),readline=require('readline');
       assert.match(await p.innerText('.rc-odds'),/84.5%/);
       await p.waitForSelector('.bd-banner .bd-poster');
       assert.equal(await p.locator('.bd-poster').evaluate(img=>img.naturalWidth),420);
-      if(embedded)assert.match(await p.locator('.bd-banner .bd-poster').getAttribute('src'),/^data:image\/jpeg;base64,/);
+      if(embedded)assert(await p.locator('.bd-banner .bd-poster').evaluate(img=>img.src.startsWith('blob:')&&img.naturalWidth>0));
       assert.equal(await p.locator('.bd-banner .bd-record').count(),0);
       console.log('PASS: built-in banner 1762');
       if(embedded)await shot(p,'pool');
@@ -217,12 +256,12 @@ const {spawn}=require('child_process'),readline=require('readline');
       await p.fill('#rc_pity','4');
       await save();await pool();
       await click('#rcDraw10');await click('#rcConfirm');
-      await p.waitForSelector('#rcOwned');
+      await p.waitForSelector('#rcOwned',{state:'attached'});
       assert.equal(await p.locator('.bd-card.star5').count(),2);
       assert.equal(await p.locator('.bd-card .bd-record').count(),10);
       assert.equal(await p.locator('.bd-card img').count(),0);
       const ids=await p.locator('.bd-card').evaluateAll(xs=>xs.map(x=>x.dataset.id));
-      const funds=await p.innerText('#rcFunds');
+      const funds=await p.textContent('#rcFunds');
       await checkTicket(false);
       assert.equal(await p.innerText('.sc-pass .sc-logo'),'GiRLS BAND PARTY!');
       assert.equal(await p.getAttribute('#rcAuto','aria-pressed'),'false');
@@ -240,27 +279,46 @@ const {spawn}=require('child_process'),readline=require('readline');
         if(i===3||i===7){
           await p.waitForSelector('.sc-five');
           assert.equal(await p.getAttribute('.sc-five','aria-label'),'五星卡片 #'+ids[i]);
-          await p.waitForFunction(()=>Number(document.querySelector('.sc-five').dataset.frame)>=343);
-          assert.equal(await p.evaluate(()=>sfxLog.length),i===3?1:2); // The supplied five.ogg is a one-shot effect; scout BGM stays single.
-          assert.deepEqual(await p.evaluate(()=>fxLog),[]); // Never start the old mixed-length audio track.
+          const at=async(n,name)=>{
+            await p.waitForFunction(n=>Number(document.querySelector('.sc-five').dataset.frame)>=n,n,{timeout:20000});
+            if(name&&embedded&&i===3)await shot(p,name);
+          };
           if(embedded&&i===3){
-            const at=async(n,name)=>{
-              await p.waitForFunction(n=>Number(document.querySelector('.sc-five').dataset.frame)>=n,n,{timeout:10000});
-              await shot(p,name);
-            };
-            await at(36,'line');await at(175,'strip');await at(308,'art');await at(410,'five');
-            await at(504,'final');
+            await at(36,'line');await at(175,'strip');await at(308,'art');
           }
+          await at(410);
+          const starts=await p.evaluate(()=>sfxLog.filter(x=>x.key==='start'));
+          assert.equal(starts.length,i===3?1:2);
+          const times=starts.at(-1).stars;
+          console.log('star draw minus FX start (s)',times);
+          assert.equal(times.length,5);
+          [11.95,12.10,12.25,12.40,13.18].forEach((t,j)=>assert(times[j]>=t&&times[j]-t<.1));
+          if(embedded)assert(starts.every(x=>Math.abs(x.when-x.voiceEnd)<.001),'cue must start at end of speech');
+          else assert(starts.every(x=>x.delay<=.21),'missing voice should not wait for card art');
+          assert.deepEqual(await p.evaluate(()=>fxLog),[]); // Never start any other long, non-looping track.
+          if(embedded&&i===3){await at(410,'five');await at(504,'final')}
         }else assert.equal(await p.locator('.sc-stars div').count(),2);
       }
       await click('#rcNext');
       assert.equal(await p.locator('#rcShow').count(),0);
       await expectTrack('result');
       assert.deepEqual(await p.evaluate(()=>fxLog),[]);
-      await click('#rcReplay');await expectTrack('scout');await click('#rcSkip');await expectTrack('result');
+      assert.deepEqual(await p.evaluate(()=>sfxLog.map(x=>x.key)),['start','stop','start','stop']);
+      await click('#rcReplay');await expectTrack('scout');
+      if(embedded){
+        await p.evaluate(()=>gdreamShowClick(-1,0,1920,1080));
+        assert.equal(await p.getAttribute('#rcShow','data-phase'),'opening');
+        await p.evaluate(()=>gdreamShowClick(1920,1080,3840,2160));
+        assert.equal(await p.getAttribute('#rcShow','data-phase'),'cut');
+        await p.evaluate(()=>{
+          const rect=$('rcSkip').getBoundingClientRect();
+          gdreamShowClick((rect.left+rect.width/2)*2,(rect.top+rect.height/2)*2,innerWidth*2,innerHeight*2);
+        });
+      }else await click('#rcSkip');
+      await expectTrack('result');
       assert.equal(await p.locator('#rcShow').count(),0);
       assert.deepEqual(await p.evaluate(()=>bgm),['start','stop','start','stop']);
-      assert.equal(await p.innerText('#rcFunds'),funds);
+      assert.equal(await p.textContent('#rcFunds'),funds);
       assert.deepEqual(await p.evaluate(()=>fullscreenLog),[true,false,true,false]);
       await p.waitForFunction(()=>!document.querySelector('.bd-card div:last-of-type').textContent.startsWith('#'));
       await p.waitForFunction(()=>[...document.querySelectorAll('.bd-card')].every(c=>c.classList.contains('has-art')));
@@ -295,7 +353,7 @@ const {spawn}=require('child_process'),readline=require('readline');
       await p.waitForSelector('.rc-log');
       assert.match(await p.innerText('.rc-log'),/1762/);
       await pool();
-      assert.match(await p.innerText('#rcFunds'),/2100/);
+      assert.match(await p.textContent('#rcFunds'),/2100/);
       await click('[data-tab="album"]');
       await click('#rcBook_owned');
       await p.waitForSelector('.bd-entry');
@@ -303,7 +361,7 @@ const {spawn}=require('child_process'),readline=require('readline');
       await p.waitForFunction(()=>!document.querySelector('#rcViewerImage').hidden);
       if(embedded){
         await p.waitForFunction(()=>document.querySelector('#rcViewerImage').naturalWidth>0);
-        assert.match(await p.locator('#rcViewerImage').getAttribute('src'),/^data:image\/(?:png|jpeg);base64,/);
+        assert.match(await p.locator('#rcViewerImage').evaluate(async img=>(await fetch(img.src)).headers.get('content-type')),/^image\/(?:png|jpeg)$/);
         assert.equal(await p.locator('#rcViewerImage').evaluate(img=>img.naturalWidth),1334);
       }
       await p.keyboard.press('Escape');
@@ -337,7 +395,7 @@ const {spawn}=require('child_process'),readline=require('readline');
       await p.waitForSelector('.sc-frame');
       await click('#rcNext');
       await p.waitForSelector('#rcShow',{state:'detached',timeout:10000});
-      assert.match(await p.innerText('#rcFunds'),/2000/);
+      assert.match(await p.textContent('#rcFunds'),/2000/);
       await click('#rcReplay');
       await p.evaluate(()=>{document.querySelector('#recruitDialog').hidden=true;gdreamCloseCardViewer()});
       assert.equal(await p.locator('#rcShow,body.rc-immersive').count(),0);
@@ -348,18 +406,16 @@ const {spawn}=require('child_process'),readline=require('readline');
         await select('region',0);await p.fill('#bdSearch','2004');
         await p.selectOption('#bdList','2004');await click('#bdAdd');
         await save();await pool();
-        await p.locator('.rc-pool-tabs button').nth(1).click();
-        await p.waitForFunction(()=>document.querySelector('.bd-info b')?.textContent.includes('#2004'));
-        assert.match(await p.innerText('.rc-progress'),/保底/);
-        await p.locator('.rc-pool-tabs button').nth(0).click();
-        await p.waitForFunction(()=>document.querySelector('.bd-info b')?.textContent.includes('#1762'));
+        await p.waitForSelector('#rcDraw1-1');
+        assert.equal(await p.locator('.rc-pool-row .rc-progress').count(),2);
+        assert.match(await p.innerText('.rc-pool-row:nth-child(2) .bd-info b'),/#2004/);
         await click('#rcClose');
       }
       await p.emulateMedia({reducedMotion:'reduce'});
       await click('#recruit');await click('#rcDraw1');await click('#rcConfirm');
       await p.waitForSelector('#rcReplay');
       assert.equal(await p.locator('#rcShow').count(),0);
-      assert.match(await p.innerText('#rcFunds'),/1900/);
+      assert.match(await p.textContent('#rcFunds'),/1900/);
       await p.emulateMedia({reducedMotion:'no-preference'});
       await click('[data-tab="rules"]');
       await p.fill('#rc_p4','0');await p.fill('#rc_p3','100');await p.fill('#rc_pity','0');
@@ -374,7 +430,7 @@ const {spawn}=require('child_process'),readline=require('readline');
       assert.equal(await p.locator('.sc-stars div').count(),3);
       await p.keyboard.press('Escape');
       assert.equal(await p.locator('#rcShow').count(),0);
-      assert.match(await p.innerText('#rcFunds'),/1800/);
+      assert.match(await p.textContent('#rcFunds'),/1800/);
       await click('[data-tab="rules"]');await p.fill('#rc_pity','1');
       await save();await pool();
       await p.evaluate(()=>{fxLog.length=0});
@@ -384,7 +440,7 @@ const {spawn}=require('child_process'),readline=require('readline');
       await p.waitForSelector('[data-phase=cut]');
       await click('#rcNext');
       await p.waitForSelector('.sc-five');
-      assert.match(await p.innerText('#rcFunds'),/1700/);
+      assert.match(await p.textContent('#rcFunds'),/1700/);
       await click('#rcSkip');
       assert.deepEqual(await p.evaluate(()=>fxLog),[]);
       await p.evaluate(()=>{cfg.sfxEnabled=false});
@@ -416,24 +472,24 @@ const {spawn}=require('child_process'),readline=require('readline');
        console.log((embedded?'embedded':'web')+' AE Canvas callback ms:',JSON.stringify(frameStats));
       console.log('PASS: menu, pool, scout, result, gameplay transitions; exclusive BGM and five-star FX');
       console.log('PASS: white single + ten, red five, manual ticket tear by default');
+      if(embedded){
+        await click('#settings');await click('#pick');
+        await p.waitForFunction(()=>document.querySelector('#sampleInfo').textContent.includes('找到 2 个文件'));
+        await p.waitForFunction(()=>document.querySelector('#sampleList').options.length>0);
+        assert.equal(await p.locator('#sampleList option').count(),2);
+        await p.selectOption('#voice','tap');await p.selectOption('#sampleList','0');await p.click('#sampleApply');
+        await p.waitForFunction(()=>document.querySelector('#sampleInfo').textContent.includes('tap.mp3'));
+        await p.selectOption('#sampleList','1');await p.click('#sampleApply');
+        await p.waitForFunction(()=>document.querySelector('#sampleInfo').textContent.includes('flick.mp3'));
+        await p.click('#sampleBatch');
+        await p.waitForFunction(()=>document.querySelector('#sampleInfo').textContent.includes('导入 2/2'));
+        await p.click('#clearVoice');await p.waitForFunction(()=>document.querySelector('#sampleInfo').textContent.includes('内置合成音'));
+        console.log('DHTML sound folder read and sounds import/restore pass');
+      }
       await p.close();
       console.log(embedded?'DHTML/Lua':'browser','PASS: ten reveals, manual progression, replay/skip, responsive full-screen viewer, reduced motion, AE 5-star canvas, single 5 skip and DUO cleanup');
     }
     assert.equal(errors.length,0);
     console.log('PASS: real catalog, preview, native/custom rates, 24-card pages, pity in 10x, history, album and card art');
-      if(embedded){
-        await click('#settings');await click('#pick');
-        await p.waitForFunction(()=>document.querySelector('#sampleInfo').textContent.includes('本机音效'));
-        await p.waitForFunction(()=>document.querySelector('#sampleList').options.length>0);
-        assert.equal(await p.locator('#sampleList option').count(),2);
-        await p.selectOption('#voice','tap');await p.selectOption('#sampleList','0');await p.click('#sampleApply');
-        await p.waitForFunction(()=>document.querySelector('#sampleInfo').textContent.includes('118.mp3'));
-        await p.selectOption('#sampleList','1');await p.click('#sampleApply');
-        await p.waitForFunction(()=>document.querySelector('#sampleInfo').textContent.includes('2106.mp3'));
-        await p.click('#sampleBatch');
-        await p.waitForFunction(()=>document.querySelector('#sampleInfo').textContent.includes('导入 2/2'));
-        await p.click('#clearVoice');await p.waitForFunction(()=>document.querySelector('#sampleInfo').textContent.includes('内置合成音'));
-        await p.close();console.log('DHTML sound folder read and sounds import/restore pass');
-      }
   }finally{server.kill();await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -1,5 +1,7 @@
 """Exercise scores and stamina against SQLite."""
-from mock_gmod import folder,g,lua
+from mock_gmod import folder,g,lua,db
+db.execute('CREATE TABLE gdream_best_v1 (board TEXT, steam TEXT, nickname TEXT, score INTEGER, combo INTEGER, achieved INTEGER, PRIMARY KEY(board,steam))')
+db.execute("INSERT INTO gdream_best_v1 VALUES('legacy','42','old',950000,45,123)")
 
 server_source=(folder/'sv_scores.lua').read_text(encoding='utf8')
 def reload_server():
@@ -8,6 +10,7 @@ def reload_server():
     g.server = g.receiver
 
 reload_server()
+assert tuple(db.execute("SELECT score,input_mask,strict_lanes FROM gdream_best_v1 WHERE board='legacy'").fetchone())==(950000,0,0)
 attach=lua.execute((folder/'cl_scores.lua').read_text(encoding='utf8'))
 g.client=g.receiver
 attach(g.panel)
@@ -19,13 +22,13 @@ function selectPlayer(i)
     enter(who,cab)
 end
 local seq=0
-function submit(trace, practice, seconds, kind, song, diff,cost)
+function submit(trace, practice, seconds, kind, song, diff,cost,inputs,strict)
     clock=clock+2
     seq=seq+1
-    send(1,seq,kind or 1,song or 1,diff or 0,practice,'',cost)
+    send(1,seq,kind or 1,song or 1,diff or 0,practice,'',cost,0,strict)
     assert(response.started)
     clock=clock+seconds
-    send(2,seq,0,0,0,false,trace)
+    send(2,seq,0,0,0,false,trace,0,inputs)
     return response
 end
 function lookup(diff,practice)
@@ -41,9 +44,18 @@ assert(submit('000',false,35).error=='invalid')
 assert(submit(string.rep('4',56),false,35).error=='invalid')
 assert(submit(string.rep('4',56),true,35).mine.score==0)
 assert(not lookup(0,false).mine)
-local top=submit(string.rep('0',56),false,35)
+assert(lookup(0,true).mine.input_mask==0)
+local top=submit(string.rep('0',56),false,35,1,1,0,0,1,true)
+assert(top.mine.strict_lanes==1 and tonumber(top.rows[1].strict_lanes)==1)
+assert(top.mine.input_mask==1 and tonumber(top.rows[1].input_mask)==1)
 assert(top.mine.rank==1 and top.mine.score==1000000 and top.mine.combo==56)
-assert(not submit(string.rep('1',56),false,35).improved)
+assert(not submit(string.rep('1',56),false,35,1,1,0,0,2).improved)
+assert(lookup(0,false).mine.input_mask==1 and lookup(0,false).mine.strict_lanes==1)
+for _,mask in ipairs({2,3,4,5,6,7}) do
+    local trace=string.rep('1',8-mask)..string.rep('0',48+mask)
+    local out=submit(trace,true,35,1,1,0,0,mask)
+    assert(out.improved and out.mine.input_mask==mask and tonumber(lookup(0,true).rows[1].input_mask)==mask)
+end
 clock=clock+2
 send(2,seq,0,0,0,false,string.rep('0',56))
 assert(response.error=='session')

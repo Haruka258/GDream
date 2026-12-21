@@ -5,6 +5,7 @@ root = Path(__file__).resolve().parents[1]
 entity = (root / "gdream_arcade/lua/entities/gdream_cabinet.lua").read_text(encoding="utf-8")
 server = entity.split("if CLIENT then", 1)[0]
 required = {
+    "cl_preferences.lua": "gdream/cl_preferences.lua",
     "offline.lua": "gdream/offline.lua",
     "offline_tail.lua": "gdream/offline_tail.lua",
     "recruit_page.lua": "gdream/recruit_page.lua",
@@ -39,7 +40,7 @@ entity=(root/"gdream_arcade/lua/entities/gdream_cabinet.lua").read_text(encoding
 assert 'path=="local/hitsounds"' in entity and 'file.Find(directory.."*","DATA","nameasc")' in entity
 assert 'concommand.Add("gdream_perf"' in entity and 'gdreamPerfReport()' in entity
 assert 'Normal card source:' in entity and 'Trained card source:' in entity
-publisher=(root/"gdream_arcade/lua/entities/gdream_cabinet.lua").read_text(encoding="utf-8-sig")
+publisher=(root/"GMPublisher/gdream_arcade/lua/entities/gdream_cabinet.lua").read_text(encoding="utf-8-sig")
 resolver=publisher.split("local function cardAsset(card,variant)",1)[1].split("local function attachLibrary",1)[0]
 assert resolver.index('cards_hd/"..stem..".png') < resolver.index('cards_hd/"..stem..".jpg')
 assert 'HD source PNG' in publisher

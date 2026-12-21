@@ -5,20 +5,25 @@ async function loadBanner(id,banner,record){
   id=Number(id);
   if(!bannerIds.has(id)||!banner.isConnected)return;
   const file='banners/banner_gacha'+id+'.webp';
+  let blobURL;
   try{
-    let url='gdream_arcade/materials/'+file;
+    let url='gdream_arcade/materials/'+file,img;
     if(window.gdreamFetch){
-      const res=await window.gdreamFetch('local/'+file);
-      if(!res.ok)return;
-      const bytes=new Uint8Array(await res.arrayBuffer());
-      let raw='';
-      for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));
-      const mime=bytes[0]===0xff&&bytes[1]===0xd8?'image/jpeg':'image/webp';
-      url='data:'+mime+';base64,'+btoa(raw);
+      const res=await window.gdreamFetch('local/'+file,true);
+      if(res instanceof Image)img=res;
+      else{
+        if(!res.ok)return;
+        const bytes=new Uint8Array(await res.arrayBuffer());
+        const mime=bytes[0]===0xff&&bytes[1]===0xd8?'image/jpeg':'image/webp';
+        url=blobURL=URL.createObjectURL(new Blob([bytes],{type:mime}));
+      }
     }
-    const img=new Image();
+    if(!img){
+      img=new Image();
+      await new Promise((ok,fail)=>{img.onload=ok;img.onerror=fail;img.src=url});
+    }
     img.alt='';img.className='bd-poster';
-    await new Promise((ok,fail)=>{img.onload=ok;img.onerror=fail;img.src=url});
     if(banner.isConnected&&record.parentNode===banner)record.replaceWith(img);
   }catch(e){/* Keep the record if installation is incomplete. */}
+  finally{if(blobURL)URL.revokeObjectURL(blobURL)}
 }

@@ -15,9 +15,22 @@ local enabled = CreateConVar("gdream_leaderboard", "1", FCVAR_ARCHIVE, "Enable G
 local ready = query([[CREATE TABLE IF NOT EXISTS gdream_best_v1 (
     board TEXT NOT NULL, steam TEXT NOT NULL, nickname TEXT NOT NULL,
     score INTEGER NOT NULL, combo INTEGER NOT NULL, achieved INTEGER NOT NULL,
+    input_mask INTEGER NOT NULL DEFAULT 0,
+    strict_lanes INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(board,steam)
 )]]) and query([[CREATE INDEX IF NOT EXISTS gdream_order_v1 ON gdream_best_v1
     (board,score DESC,combo DESC,achieved,steam)]])
+-- Existing personal bests predate device reporting. Never infer a keyboard.
+if ready then
+    local columns=query("PRAGMA table_info(gdream_best_v1)")
+    local found,strict=false,false
+    for _,col in ipairs(columns or {}) do
+        if col.name=="input_mask" then found=true end
+        if col.name=="strict_lanes" then strict=true end
+    end
+    ready=columns and (found or query("ALTER TABLE gdream_best_v1 ADD COLUMN input_mask INTEGER NOT NULL DEFAULT 0"))
+    if ready and not strict then ready=query("ALTER TABLE gdream_best_v1 ADD COLUMN strict_lanes INTEGER NOT NULL DEFAULT 0") end
+end
 local function respond(ply, id, payload)
     if not IsValid(ply) then return end
     net.Start(channel)
@@ -31,7 +44,7 @@ local function board(ply, id, name, result, receipt)
     local where = " FROM gdream_best_v1 WHERE board=" .. key
     local own = where .. " AND steam=" .. steam
     local function failed() respond(ply,id,{error="db",wallet=receipt}) end
-    local personal = query("SELECT score,combo,achieved" .. own)
+    local personal = query("SELECT score,combo,achieved,input_mask,strict_lanes" .. own)
     if not personal then return failed() end
     local best = personal[1]
     local improved = false
@@ -40,11 +53,11 @@ local function board(ply, id, name, result, receipt)
         result.achieved = os.time()
         local clean = utf8.force(ply:Nick():sub(1,128)):gsub("%c", " ")
         local nick = sql.SQLStr(clean)
-        if not query(string.format("INSERT OR REPLACE INTO gdream_best_v1 (board,steam,nickname,score,combo,achieved) VALUES(%s,%s,%s,%d,%d,%d)",
-            key,steam,nick,result.score,result.combo,result.achieved)) then return failed() end
+        if not query(string.format("INSERT OR REPLACE INTO gdream_best_v1 (board,steam,nickname,score,combo,achieved,input_mask,strict_lanes) VALUES(%s,%s,%s,%d,%d,%d,%d,%d)",
+            key,steam,nick,result.score,result.combo,result.achieved,result.input_mask,result.strict_lanes)) then return failed() end
         best, improved = result, true
     end
-    local rows = query("SELECT nickname,score,combo,(steam=" .. steam .. ") AS mine" .. where ..
+    local rows = query("SELECT nickname,score,combo,input_mask,strict_lanes,(steam=" .. steam .. ") AS mine" .. where ..
         " ORDER BY score DESC,combo DESC,achieved ASC,steam ASC LIMIT 10")
     if not rows then return failed() end
     local response = {rows=rows, improved=improved,wallet=receipt}
@@ -54,7 +67,7 @@ local function board(ply, id, name, result, receipt)
           best.score,best.score,best.combo,best.combo,best.achieved,best.achieved,steam)
         local rank = query("SELECT COUNT(*)+1 AS place" .. where .. higher)
         if not rank then return failed() end
-        response.mine = {rank=tonumber(rank[1].place),score=tonumber(best.score),combo=tonumber(best.combo)}
+        response.mine = {rank=tonumber(rank[1].place),score=tonumber(best.score),combo=tonumber(best.combo),input_mask=tonumber(best.input_mask),strict_lanes=tonumber(best.strict_lanes)}
     end
     respond(ply,id,response)
 end
@@ -172,18 +185,22 @@ net.Receive(channel,function(bits,ply)
         local count = net.ReadUInt(14)
         local info = run.info or cache[run.chart]
         if not info then return fail("chart") end
-        if count ~= info.count or bits ~= 48+count*8 or now-run.start < info.seconds-.5
+        local extra=bits-(48+count*8)
+        if count ~= info.count or (extra~=0 and extra~=3) or now-run.start < info.seconds-.5
             or now-run.start > 3600 then return fail("invalid") end
         local trace = net.ReadData(count)
         local result = trace and score(trace,run.practice)
         if not result then return fail("invalid") end
+        -- Optional descriptive metadata only; scoring and payout ignore it.
+        result.strict_lanes=run.strict_lanes
+        result.input_mask=extra==3 and net.ReadUInt(3) or 0
         local receipt=wallet.balance(ply,run.cost,result.score,run.rules)
         if not enabled:GetBool() or not ready then
             return respond(ply,id,{error=not ready and "db" or "disabled",wallet=receipt})
         end
         return board(ply,id,run.board,result,receipt)
     end
-    if action > 1 or (bits ~= 72 and bits ~= 76) then return end
+    if action > 1 or (bits ~= 72 and bits ~= 76 and not (action==1 and bits==77)) then return end
     local kind, song, diff, practice = net.ReadUInt(2),net.ReadUInt(32),net.ReadUInt(3),net.ReadBool()
     if kind < 1 or kind > 2 or diff > 4 or song == 0 then return fail("invalid") end
     local chart = kind..":"..song..":"..diff
@@ -192,7 +209,8 @@ net.Receive(channel,function(bits,ply)
     local steam = ply:SteamID64()
     if not steam or not steam:match("^%d+$") or steam=="0" or ply:IsBot() then return fail("identity") end
     local run = {kind=kind,song=song,diff=diff,practice=practice,chart=chart,board=name,id=id,start=now}
-    run.cost=bits==76 and net.ReadUInt(4) or 0
+    run.cost=bits>=76 and net.ReadUInt(4) or 0
+    run.strict_lanes=bits==77 and net.ReadBool() and 1 or 0
     run.rules=wallet.rules()
     state.run = run
     run.info = loadChart(run)

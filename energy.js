@@ -69,6 +69,13 @@ const energy=(()=>{
     return local||window.gdreamVersus||
       (cfg.source!=='custom'&&cfg.windows.join()===defaults.windows.join());
   }
+  let autoLocked=false;
+  function setAuto(value){
+    autoLocked=value;
+    select.disabled=autoLocked||!eligible();
+    if(select.disabled)select.value='0';
+    select.options[0].textContent=autoLocked?'自动 · 仅免费':select.disabled?'自定义 · 仅免费':'免费演奏';
+  }
   function render(){
     if(!account)return;
     const {energy,stars,cap,interval}=account;
@@ -77,9 +84,7 @@ const energy=(()=>{
     $('stars').textContent='★ 星石 '+stars;
     const clock=[Math.floor(left/60),left%60].map(n=>String(n).padStart(2,'0')).join(':');
     $('regen').textContent=(local?'本地':'本服')+' · '+(energy>=cap?'已满':clock+' 后 +1')+(account.min_accuracy?' · ≥'+account.min_accuracy+'%':'');
-    select.disabled=!eligible();
-    if(select.disabled)select.value='0';
-    select.options[0].textContent=select.disabled?'自定义 · 仅免费':'免费演奏';
+    setAuto(autoLocked);
     select.title='每 '+interval/60+' 分钟恢复 1 点，完整演奏且得分大于 0 时结算，每局单独选择';
     if(now()>=refreshAt&&(energy<cap&&!left||!local&&!$('home').hidden)){
       refreshAt=now()+30;
@@ -116,14 +121,14 @@ const energy=(()=>{
   if(local)try{update(localAccount())}catch(e){/* Private browsing can disable storage. */}
   setInterval(render,1000);
   return {
-    update,render,settings,reply,localAccount,key,
+    update,render,settings,reply,localAccount,key,setAuto,
     restore(){
       select.value=String(pending);
       if(!select.value||select.selectedOptions[0].disabled)select.value='0';
     },
-    begin(){
+    begin(auto=false){
       $('reward').hidden=true;
-      pending=eligible()?+select.value:0;
+      pending=!auto&&eligible()?+select.value:0;
       select.value='0';
       return pending;
     },

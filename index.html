@@ -4,9 +4,12 @@
 <header><strong><i>◢◢</i> G<em>Dream</em></strong><span id="online">连接 Bestdori…</span>
 <div id="powerSlot"><div id="power" hidden>
 <div><b id="stamina"></b>　<b id="stars"></b><small id="regen"></small></div>
+<div class="playChoices">
 <select id="boost" aria-label="本局体力消耗" title="打完整曲且得分大于 0 才扣体力，未通关重试保留选择">
 <option value="0">免费演奏</option>
-</select></div></div><button id="recruit" hidden>✦ 招募</button><button id="settings">⚙　演奏设置</button></header>
+</select>
+<label>无限生命<input type="checkbox" role="switch" id="infiniteLife"></label>
+</div></div></div><button id="recruit" hidden>✦ 招募</button><button id="settings">⚙　演奏设置</button></header>
 <div id="duoBar" hidden><span id="dLeft"></span><b id="dLink">VS</b><span id="dRight"></span><select id="dMode" aria-label="双人模式"><option value="pk">双人 PK</option><option value="coop">双人协奏</option></select><small id="dTip"></small></div>
 <section>
 <article><div class="line"><h2>选择歌曲</h2><small id="count"></small></div>
@@ -21,6 +24,7 @@
 <div id="mapping"></div></aside></section>
 <footer>GDream　 /　 KEYBOARD RHYTHM GAME <span>曲库数据 · Bestdori!</span></footer></main>
 <canvas hidden id="stage"></canvas>
+<button id="stagePause" hidden type="button" aria-label="暂停演奏">Ⅱ<span> 暂停</span></button>
 <div hidden id="duoModal"><div class="panel">
 <button type="button" class="menuX" id="duoX" aria-label="取消或返回选曲">×</button><b id="dBadge">GDREAM　/　DUO</b><h2 id="dTitle"></h2><p id="dTrack"></p>
 <div id="dPair"></div><div id="dSync"></div><p id="dDetail"></p>
@@ -45,13 +49,15 @@
 <p id="ruleInfo"></p><div id="ruleFields"></div>
 <button type="button" id="saveRules">应用全服规则</button><p id="ruleHint" role="status"></p></details>
 <p>点击轨道后按新键，重复键位会交换。Esc 暂停。</p><div id="keys"></div>
-<label>操作模式<select id="control"><option value="keyboard">键盘</option><option value="mouse">鼠标点击轨道</option></select></label>
+<label>操作模式<select id="control"><option value="keyboard">键盘</option><option value="mouse">鼠标点击轨道</option><option value="touch">触摸屏</option></select></label>
+<p id="touchHint" hidden>触摸屏：按下即判定，可长按和跨轨滑动。网页版支持多指；GMod 机台使用单指输入，双押可用键盘辅助。</p>
 <p id="mouseHint" hidden>鼠标模式：左键点按或按住轨道，按住移动可跨轨；红键按单击处理，键盘键仍可辅助同时音符。</p>
+<label>邻轨判定<input type="checkbox" role="switch" id="adjacent"></label>
+<p>允许按左右相邻一轨，优先判定离判定线最近的音符。关闭后，上榜成绩标记 ⭐。</p>
 <label class="soloOnly">滑键<select id="flick"><option value="tap">单击 / 尾滑松开</option><option value="shift">同时按住 Shift</option></select></label>
 <p>绿条按住，跨轨时按下下一轨再松开上一轨，尾端松开。红键按滑键设置操作。</p>
 <label>下落时间（秒）<input type="number" id="travel" min=".4" max="4" step=".05" required></label>
 <label>谱面延迟（毫秒）<input type="number" id="offset" min="-3000" max="3000" required></label>
-<label class="soloOnly">无限生命<input type="checkbox" role="switch" id="infiniteLife"></label>
 <label>打击音效<input type="checkbox" role="switch" id="sfxEnabled"></label>
 <label>菜单音乐音量<input type="range" id="menuVolume" max="100"></label>
 <label>演奏音乐音量<input type="range" id="volume" max="100"></label>

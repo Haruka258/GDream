@@ -7,6 +7,7 @@ if SERVER then
     AddCSLuaFile("gdream/recruit_five.lua")
     AddCSLuaFile("gdream/cl_recruit.lua")
     AddCSLuaFile("gdream/cl_scores.lua")
+    AddCSLuaFile("gdream/cl_preferences.lua")
     AddCSLuaFile("gdream/cl_duo.lua")
     if not game.SinglePlayer() then
         for _,ext in ipairs({"mdl","vvd","phy","dx80.vtx","dx90.vtx"}) do
@@ -77,6 +78,7 @@ end
 local frame
 local perfPanel
 local playerPage = include("gdream/offline.lua")
+local preferences = include("gdream/cl_preferences.lua")
 local attachScores = include("gdream/cl_scores.lua")
 local attachRecruit = include("gdream/cl_recruit.lua")
 local attachDuo = include("gdream/cl_duo.lua")
@@ -173,19 +175,68 @@ local function cardAssetTier(asset)
 end
 local function attachLibrary(panel)
     local sampleNames={}
-    panel:AddFunction("gdream", "request", function(id, path)
+    -- DHTML:QueueJavascript can call RunJavascript synchronously. Bound both
+    -- IPC calls and main-thread work, including files mounted from a GMA.
+    local jobs,closed={},false
+    local chunkSize=24576
+    local function enqueue(job)
+        if closed or not IsValid(panel) then return end
+        if #jobs>=48 then job.send("",-429) return end
+        jobs[#jobs+1]=job
+    end
+    local function stop()
+        closed=true
+        for _,job in ipairs(jobs) do if job.handle then job.handle:Close() end end
+        jobs={}
+    end
+    local function pump()
+        if #jobs==0 then return end
+        if not IsValid(panel) then stop() return end
+        local deadline=SysTime()+.00125
+        for count=1,10 do
+            local job=table.remove(jobs,1)
+            if not job then break end
+            if job.path and not job.handle then
+                job.handle=file.Open(job.path,"rb",job.mount)
+                job.left=job.handle and job.handle:Size() or -1
+            end
+            local errorCode
+            if job.left<0 then errorCode=-404
+            elseif job.left>24*1024*1024 then errorCode=-413
+            elseif job.left>0 then
+                local n=math.min(job.left,chunkSize)
+                local data
+                if job.handle then data=job.handle:Read(n)
+                else data=job.data:sub(#job.data-job.left+1,#job.data-job.left+n) end
+                if not data or #data~=n then errorCode=-500
+                else
+                    job.left=job.left-n
+                    job.send(util.Base64Encode(data,true),job.left==0 and not job.nextPart and 1 or 0)
+                end
+            else
+                job.send("",1)
+            end
+            if errorCode or job.left==0 then
+                if job.handle then job.handle:Close() end
+                if errorCode then job.send("",errorCode)
+                elseif job.nextPart then job.nextPart() end
+            else
+                jobs[#jobs+1]=job
+            end
+            if SysTime()>=deadline then break end
+        end
+    end
+    panel:AddFunction("gdream", "request", function(id, path, wantImage)
+        if closed or not IsValid(panel) then return end
         if type(id) ~= "number" or id < 1 or id > 10000000 or id ~= math.floor(id) then return end
         local function send(chunk, state)
-            if not IsValid(panel) then return end
+            if closed or not IsValid(panel) then return end
             panel:QueueJavascript(string.format("window.gdreamReceive(%d,'%s',%d)", id, chunk, state))
         end
         if type(path) ~= "string" then send("", -403) return end
-        local function deliver(data)
+        local function deliver(data,nextPart)
             if not data then send("",-404) return end
-            for i=1,#data,24576 do
-                send(util.Base64Encode(data:sub(i,i+24575),true),0)
-            end
-            send("",1)
+            enqueue({data=data,left=#data,send=send,nextPart=nextPart})
         end
         -- Only expose numbered entries from this client's own hitsound directory.
         local directory="gdream/hitsounds/"
@@ -208,11 +259,13 @@ local function attachLibrary(panel)
             if not name then send("",-404) return end
             local size=file.Size(directory..name,"DATA")
             if not size or size<=0 or size>4194304 then send("",-413) return end
-            return deliver(file.Read(directory..name,"DATA"))
+            return enqueue({path=directory..name,mount="DATA",send=send})
         end
         -- Lua patterns have no alternation; match the two suffixes separately.
         local card,variant=path:match("^local/cards/(%d+)_(normal)%.webp$")
         if not card then card,variant=path:match("^local/cards/(%d+)_(after_training)%.webp$") end
+        local small,smallVariant=path:match("^local/thumbs/(%d+)_(normal)%.webp$")
+        if not small then small,smallVariant=path:match("^local/thumbs/(%d+)_(after_training)%.webp$") end
         local asset=fiveAsset(path)
         local pool=path:match("^local/banners/banner_gacha([1-9]%d*)%.webp$")
         if pool and #pool<=7 then
@@ -232,17 +285,37 @@ local function attachLibrary(panel)
             asset=cardAsset(card,variant)
             if not asset then send("",-404) return end
         end
-        if asset then return deliver(file.Read(asset,"GAME")) end
+        if small then
+            if #small>9 then send("",-403) return end
+            local base="materials/cards/"..small.."_"..smallVariant
+            asset=gameAsset({base..".jpg",base..".webp"}) or cardAsset(small,smallVariant)
+            if not asset then send("",-404) return end
+        end
+        if asset then
+            if wantImage==true and asset:sub(1,10)=="materials/" then
+                -- Every candidate above is built from constants and decimal IDs.
+                panel:QueueJavascript(string.format("window.gdreamAsset(%d,%q)",id,asset))
+                return
+            end
+            return enqueue({path=asset,mount="GAME",send=send})
+        end
+        -- Only numbered official MP3s may use bounded audition ranges.
+        local song, firstByte, lastByte = path:match("^(assets/jp/sound/bgm%d+_rip/bgm%d+%.mp3)%?preview=(%d+)%-(%d+)$")
+        if song then
+            firstByte,lastByte=tonumber(firstByte),tonumber(lastByte)
+            if firstByte>lastByte or lastByte>=1310720 then send("",-416) return end
+            path=song
+        end
         if not allowed(path) then send("", -403) return end
         local url = "https://bestdori.com/" .. path
         local media = path:match("^assets/") or path:match("^api/upload/")
         local limit = 24 * 1024 * 1024
         local function download(offset)
-            if not IsValid(panel) then return end
+            if closed or not IsValid(panel) then return end
             local headers = {}
-            if media then headers.Range = "bytes=" .. offset .. "-" .. (offset + 1048575) end
+            if media then headers.Range = "bytes=" .. offset .. "-" .. (lastByte or offset + 1048575) end
             http.Fetch(url, function(body, size, responseHeaders, code)
-                if not IsValid(panel) then return end
+                if closed or not IsValid(panel) then return end
                 if code ~= 200 and code ~= 206 then send("", -code) return end
                 if size == 0 or offset + size > limit then send("", -413) return end
                 local more = false
@@ -256,19 +329,17 @@ local function attachLibrary(panel)
                         or not total or tonumber(total) > limit or tonumber(total) < offset + size then
                         send("", -416) return
                     end
-                    more = offset + size < tonumber(total)
+                    more = not song and offset + size < tonumber(total)
                 elseif offset > 0 then
                     send("", -416) return
                 end
-                -- Encode each fragment separately so binary bytes never become JS source.
-                for i = 1, size, 24576 do
-                    send(util.Base64Encode(body:sub(i, i + 24575), true), 0)
-                end
-                if more then download(offset + size) else send("", 1) end
+                if song and size>lastByte-offset+1 then body=body:sub(1,lastByte-offset+1) end
+                deliver(body,more and function() download(offset + size) end or nil)
             end, function() send("", -503) end, headers)
         end
-        download(0)
+        download(firstByte or 0)
     end)
+    return pump,stop
 end
 function ENT:Draw()
     self:DrawModel()
@@ -286,6 +357,156 @@ function ENT:Draw()
     cam.End3D2D()
 end
 
+-- Optional physical DHTML size cap. A smaller canvas alone does not reduce
+-- the size of the OSR texture passed back to Source. Never change the player's
+-- video settings, throttle input, or hide DHTML (hidden panels stop Think).
+local cefHeight=CreateClientConVar("gdream_cef_height","0",true,false,
+    "0: native DHTML; 540-2160: cap the keyboard playfield and reveal viewport height.",0,2160)
+
+local function attachViewport(owner,panel)
+    local mode,transform,cap,failed
+    local previousPress=owner.OnMousePressed
+    local function resize(nextMode)
+        mode=nextMode
+        cap=cefHeight:GetInt()
+        local top=mode=="show" and 0 or 42
+        local width,height=owner:GetWide(),owner:GetTall()-top
+        local target=math.max(540,cap)
+        if failed or not mode or cap==0 or height<=target then
+            if transform then
+                transform=nil
+                panel:SetPaintedManually(false)
+                panel:SetMouseInputEnabled(true)
+                panel:Dock(FILL)
+                owner:InvalidateLayout(true)
+                panel:RequestFocus()
+            end
+            return
+        end
+        local scaled=math.max(1,math.floor(width*target/height+.5))
+        panel:Dock(NODOCK)
+        panel:SetPos(0,0)
+        panel:SetSize(scaled,target)
+        panel:SetMouseInputEnabled(false)
+        panel:SetPaintedManually(true)
+        transform=Matrix()
+        transform:Translate(Vector(0,top,0))
+        transform:Scale(Vector(width/scaled,height/target,1))
+        panel:RequestFocus()
+    end
+    owner.OnMousePressed=function(self,key)
+        if not transform then return previousPress(self,key) end
+        -- Only a show has clickable targets in scaled mode; the viewer,
+        -- pause dialog, results, settings and mouse gameplay stay native.
+        if mode~="show" or key~=MOUSE_LEFT or not IsValid(panel) then return end
+        local x,y=self:CursorPos()
+        panel:RequestFocus()
+        panel:QueueJavascript(string.format(
+            "window.gdreamShowClick&&window.gdreamShowClick(%d,%d,%d,%d)",x,y,self:GetWide(),self:GetTall()))
+    end
+    local function paint()
+        if not transform or not IsValid(panel) then return end
+        cam.PushModelMatrix(transform)
+        local ok,err=pcall(panel.PaintManual,panel,true)
+        cam.PopModelMatrix()
+        if not ok then
+            failed=true
+            resize(nil)
+            print("[GDream] Restored native DHTML: "..tostring(err))
+        end
+    end
+    local samples,cursor,last={},1,nil
+    local function tick(changed)
+        if mode and (changed or cap~=cefHeight:GetInt()) then resize(mode) end
+        local now=SysTime()
+        if last then
+            samples[cursor]=(now-last)*1000
+            cursor=cursor%240+1
+        end
+        last=now
+    end
+    panel.gdreamStats=function()
+        if #samples==0 then return end
+        local sorted,elapsed,slow={},0,0
+        for i,t in ipairs(samples) do
+            sorted[i]=t
+            elapsed=elapsed+t
+            if t>25 then slow=slow+1 end
+        end
+        table.sort(sorted)
+        print(string.format("[GDream perf] VGUI n=%d avg=%.1fms p95=%.1fms >25ms=%d DHTML=%dx%d screen=%dx%d scaled=%s",
+            #samples,elapsed/#samples,sorted[math.ceil(#samples*.95)],slow,
+            panel:GetWide(),panel:GetTall(),owner:GetWide(),owner:GetTall(),tostring(transform~=nil)))
+    end
+    return resize,paint,tick
+end
+
+-- In touch mode take the emulated left button before DHTML focus/click
+-- handling. Only this playfield has a capture layer, never a menu or dialog.
+local function attachStageInput(owner,panel,dual)
+    local pad=vgui.Create("DPanel",owner)
+    pad:SetVisible(false)
+    pad:SetKeyboardInputEnabled(false)
+    pad:SetMouseInputEnabled(true)
+    pad:SetZPos(10)
+    pad.Paint=function() end
+    local pause=vgui.Create("DButton",owner)
+    pause:SetSize(96,34)
+    pause:SetText("Ⅱ  暂停")
+    pause:SetKeyboardInputEnabled(false)
+    pause:SetVisible(false)
+    local id,enabled,held,lastX,lastY
+    local presses,releases=0,0
+    panel.gdreamTouchStats=function()
+        print(string.format("[GDream input] VGUI presses=%d releases=%d active=%s",presses,releases,tostring(enabled==true)))
+    end
+    local function layout()
+        pad:SetPos(0,42)
+        pad:SetSize(owner:GetWide(),owner:GetTall()-42)
+        pause:SetPos(owner:GetWide()-212,4)
+    end
+    layout()
+    local function send(phase,x,y)
+        if not IsValid(panel) then return end
+        lastX,lastY=x,y
+        panel:QueueJavascript(string.format(
+            "window.gdreamStageTouch&&window.gdreamStageTouch(%d,%d,%d,%d,%d,%d)",
+            id,phase,x,y,pad:GetWide(),pad:GetTall()))
+    end
+    function pad:OnMousePressed(key)
+        if not enabled or held or key~=MOUSE_LEFT then return end
+        presses=presses+1
+        held=true
+        self:MouseCapture(true)
+        send(1,self:CursorPos())
+    end
+    pad.OnMouseDoublePressed=pad.OnMousePressed
+    function pad:OnCursorMoved(x,y)
+        if held and (x~=lastX or y~=lastY) then send(2,x,y) end
+    end
+    function pad:OnMouseReleased(key)
+        if not held or key~=MOUSE_LEFT then return end
+        releases=releases+1
+        held=false
+        self:MouseCapture(false)
+        send(0,self:CursorPos())
+    end
+    function pause:DoClick()
+        if not dual and id and IsValid(panel) then
+            panel:QueueJavascript(string.format("window.gdreamStagePause&&window.gdreamStagePause(%d)",id))
+        end
+    end
+    local function update(active,touch,serial)
+        if type(serial)~="number" or serial<1 or serial>2147483647 or serial~=math.floor(serial) then return end
+        if held then held=false;pad:MouseCapture(false) end
+        id=serial
+        enabled=active==true and touch==true
+        pad:SetVisible(enabled)
+        pause:SetVisible(active==true and not dual)
+    end
+    return update,layout
+end
+
 local function openPlayer(cabinet, diagnostic)
     if IsValid(frame) then
         if not diagnostic and cabinet.Duo then attachDuo.leave(nil) end
@@ -300,34 +521,49 @@ local function openPlayer(cabinet, diagnostic)
     frame:ShowCloseButton(false)
     frame:DockPadding(0, 42, 0, 0)
     frame:MakePopup()
+    local paintViewport
     frame.Paint = function(_, w, h)
         surface.SetDrawColor(14,14,28)
         surface.DrawRect(0,0,w,h)
         draw.SimpleText("GDream", "DermaDefaultBold", 14,21,Color(195,255,77),TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        paintViewport()
     end
     local browser = vgui.Create("DHTML",frame)
     browser:Dock(FILL)
     browser:SetAllowLua(false)
     browser:SetKeyboardInputEnabled(true)
-    local bridgeReady,keyDown,closeButton
+    local resizeViewport,tickViewport
+    resizeViewport,paintViewport,tickViewport=attachViewport(frame,browser)
+    local bridgeReady,keyDown,closeButton,pump,stop
     local dual = not diagnostic and cabinet.Duo
+    local updateStage,layoutStage=attachStageInput(frame,browser,dual)
     if dual then
         frame.OnRemove = function() attachDuo.leave(browser) end
     end
+    local html,bindPrefs=playerPage,nil
+    if not diagnostic then html,bindPrefs=preferences(playerPage) end
     browser.OnDocumentReady = function(panel)
+        if bindPrefs then bindPrefs(panel) end
         bridgeReady = true
         perfPanel=panel
-        attachLibrary(panel)
+        if stop then stop() end
+        pump,stop=attachLibrary(panel)
         panel:AddFunction("gdream","perf",function(raw)
             if type(raw)=="string" and #raw<=2048 then print("[GDream perf] "..raw) end
         end)
         -- Only the local reveal/viewer can borrow the title strip. F8 still works.
-        panel:AddFunction("gdream", "immersive", function(active)
+        panel:AddFunction("gdream", "stage", function(keys,active,touch,serial)
+            if type(keys)~="boolean" or not IsValid(panel) then return end
+            resizeViewport(keys and "keys" or nil)
+            updateStage(active,touch,serial)
+        end)
+        panel:AddFunction("gdream", "immersive", function(active,show)
             if type(active) ~= "boolean" or not IsValid(panel) or not IsValid(closeButton) then return end
             local owner = panel:GetParent()
             if not IsValid(owner) then return end
             closeButton:SetVisible(not active)
             owner:DockPadding(0, active and 0 or 42, 0, 0)
+            resizeViewport(active and show==true and "show" or nil)
             owner:InvalidateLayout(true)
         end)
         if not diagnostic then
@@ -365,10 +601,11 @@ local function openPlayer(cabinet, diagnostic)
     end
     local previousOnRemove=frame.OnRemove
     frame.OnRemove=function(self)
+        if stop then stop() end
         if perfPanel==browser then perfPanel=nil end
         if previousOnRemove then previousOnRemove(self) end
     end
-    browser:SetHTML(playerPage)
+    browser:SetHTML(html)
     browser:RequestFocus()
     local function button(x,w,title,action)
         local btn=vgui.Create("DButton",frame)
@@ -385,6 +622,14 @@ local function openPlayer(cabinet, diagnostic)
             return
         end
         if not bridgeReady or not IsValid(browser) then return end
+        local changed=self:GetWide()~=ScrW() or self:GetTall()~=ScrH()
+        if changed then
+            self:SetSize(ScrW(),ScrH())
+            self:Center()
+            closeButton:SetPos(ScrW()-108,6)
+            layoutStage()
+        end
+        tickViewport(changed)
         if not keyDown then
             keyDown={}
             for key in pairs(polledKeys) do keyDown[key]=input.IsKeyDown(key) end
@@ -400,6 +645,7 @@ local function openPlayer(cabinet, diagnostic)
                     code,down and "true" or "false",shift and "true" or "false"))
             end
         end
+        if pump then pump() end
     end
 end
 
@@ -408,6 +654,8 @@ concommand.Add("gdream_perf",function()
         print("[GDream perf] Open the player and start a song first.")
         return
     end
+    if perfPanel.gdreamTouchStats then perfPanel.gdreamTouchStats() end
+    if perfPanel.gdreamStats then perfPanel.gdreamStats() end
     perfPanel:QueueJavascript("window.gdreamPerfReport&&window.gdreamPerfReport()")
 end)
 

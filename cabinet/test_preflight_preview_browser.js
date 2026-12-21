@@ -1,7 +1,7 @@
 const {chromium}=require('playwright'),assert=require('node:assert/strict'),path=require('path');
 async function mockAudioProxy(page){
  await page.evaluate(async()=>{
-  window.previewLog=[];window.previewFetch=[];
+  window.previewLog=[];window.menuEvents=[];window.previewFetch=[];
   window.menuGainTargets=[];
   window.gdreamFetch=async path=>{previewFetch.push(path);return new Response(new Uint8Array([1,2,3]))};
   await enableAudio();
@@ -11,8 +11,8 @@ async function mockAudioProxy(page){
   const create=ctx.createBufferSource.bind(ctx);
   ctx.createBufferSource=()=>{
    const source=create(),start=source.start.bind(source),stop=source.stop.bind(source);let isPreview=false;
-   source.start=(...args)=>{if(source===previewSource){isPreview=true;previewLog.push(['play',songAudioUrl()])}return start(...args)};
-   source.stop=(...args)=>{if(isPreview)previewLog.push(['pause',songAudioUrl()]);return stop(...args)};
+   source.start=(...args)=>{if(source.loop)menuEvents.push(['start',args[1]]);if(source===previewSource){window.previewDuration=args[2];isPreview=true;previewLog.push(['play',songAudioUrl()])}return start(...args)};
+   source.stop=(...args)=>{if(source.loop)menuEvents.push(['stop']);if(isPreview)previewLog.push(['pause',songAudioUrl()]);return stop(...args)};
    return source;
   };
  });
@@ -30,14 +30,24 @@ async function mockAudioProxy(page){
   await page.goto(require('url').pathToFileURL(path.resolve('index.html')).href);
   await require('./test_page').loadTrack(page,{mockDecode:false});
   await mockAudioProxy(page);
+  await page.evaluate(()=>fiveShow.syncMenu());
+  await page.waitForFunction(()=>menuEvents.some(e=>e[0]==='start'));
   await page.click('#listenSong');
+  await page.waitForFunction(()=>window.previewDuration===30);
+  assert.equal(await page.evaluate(()=>menuEvents.at(-1)[0]),'stop');
   await page.waitForFunction(()=>previewLog.some(x=>x[0]==='play'&&x[1].includes('bgm001')));
-  assert.deepEqual(await page.evaluate(()=>previewFetch.filter(x=>x.includes('bgm001'))),['assets/jp/sound/bgm001_rip/bgm001.mp3']);
+  assert.deepEqual(await page.evaluate(()=>previewFetch.filter(x=>x.includes('bgm001'))),['assets/jp/sound/bgm001_rip/bgm001.mp3?preview=0-479999']);
   assert.match(await page.innerText('#listenSong'),/停止试听/);
   await page.click('#listenSong');
+  await page.waitForFunction(()=>menuEvents.at(-1)[0]==='start'&&menuEvents.at(-1)[1]>0);
   assert.equal(await page.evaluate(()=>previewLog.filter(x=>x[1].includes('bgm001')).at(-1)[0]),'pause');
   await page.click('#listenSong');
   await page.waitForFunction(()=>previewLog.filter(x=>x[0]==='play'&&x[1].includes('bgm001')).length===2);
+  // Let Web Audio fire onended without waiting 30 seconds in the test.
+  await page.evaluate(()=>{previewSource.playbackRate.value=64});
+  await page.waitForFunction(()=>!previewSource&&menuEvents.at(-1)[0]==='start'&&menuEvents.at(-1)[1]>0);
+  await page.click('#listenSong');
+  await page.waitForFunction(()=>!!previewSource);
   await page.selectOption('#boost','2');
   await page.click('#go');await page.waitForSelector('#preflight');
   assert.equal(await closeInside('#preClose'),true,'preflight close must sit inside the modal');
@@ -45,7 +55,7 @@ async function mockAudioProxy(page){
   await page.selectOption('#prePower #boost','1');
   await page.click('#preStart');await page.waitForSelector('canvas:visible');
   assert.equal(await page.evaluate(()=>previewLog.filter(x=>x[1].includes('bgm001')).at(-1)[0]),'pause');
-  assert.deepEqual(await page.evaluate(()=>previewFetch.filter(x=>x.includes('bgm001'))),['assets/jp/sound/bgm001_rip/bgm001.mp3']);
+  assert.deepEqual(await page.evaluate(()=>previewFetch.filter(x=>x.includes('bgm001'))),['assets/jp/sound/bgm001_rip/bgm001.mp3?preview=0-479999','assets/jp/sound/bgm001_rip/bgm001.mp3']);
   assert.equal(await page.inputValue('#boost'),'0');
   await page.evaluate(()=>$('back').click());
   await page.click('#settings');assert.equal(await closeInside('#prefsX'),true,'settings close must sit inside the modal');await page.fill('#menuVolume','23');

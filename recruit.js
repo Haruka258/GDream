@@ -172,15 +172,32 @@ const recruitSpec={
     <div id="rcViewerTabs"></div>`;
   const viewerMeta=$('rcViewerMeta'),viewerTabs=$('rcViewerTabs'),viewerImage=$('rcViewerImage'),status=$('rcViewerStatus');
   let viewerToken=0,previousFocus;
-  const cardArtCache=new Map();
+  // Cache the material path or Blob, never a second base64 string. Object
+  // URLs belong to one visible surface and are released on close/page change.
+  const fullArt=new Map(),thumbArt=new Map(),gridURLs=new Map(),viewerURLs=new Map();
+  const jobs=[];
+  let loadingTiles=0,tileFrame=0;
+  function urlFor(value,urls){
+    if(!(value instanceof Blob))return value;
+    if(!urls.has(value))urls.set(value,URL.createObjectURL(value));
+    return urls.get(value);
+  }
+  function release(urls){
+    for(const url of urls.values())URL.revokeObjectURL(url);
+    urls.clear();
+  }
+  function clearGrid(){
+    jobs.length=0;release(gridURLs);
+    body.textContent='';
+  }
   function immersive(active){
     document.body.classList.toggle('rc-immersive',active);
-    if(window.gdream&&typeof window.gdream.immersive==='function')window.gdream.immersive(active);
+    if(window.gdream&&typeof window.gdream.immersive==='function')window.gdream.immersive(active,active&&!!$('rcShow'));
   }
   function closeViewer(){
     if(viewer.hidden)return;
     viewer.hidden=true;viewerImage.removeAttribute('src');viewerToken++;
-    immersive(false);
+    release(viewerURLs);queueTiles();immersive(false);
     if(!dialog.hidden&&previousFocus&&previousFocus.isConnected)previousFocus.focus({preventScroll:true});
   }
   // A DUO invitation supersedes either overlay, even midway through a reveal.
@@ -189,43 +206,60 @@ const recruitSpec={
   viewer.onclick=e=>{
     if(!viewerImage.hidden&&(e.target===viewerImage||e.target===viewer))viewer.classList.toggle('clean');
   };
-  function loadCardArt(id,variant){
-    const key=id+'_'+variant;
-    if(cardArtCache.has(key))return cardArtCache.get(key);
+  function loadCardArt(id,variant,small=false){
+    const key=id+'_'+variant,cache=small&&window.gdreamFetch?thumbArt:fullArt;
+    if(cache.has(key)){
+      const entry=cache.get(key);
+      cache.delete(key);cache.set(key,entry);
+      return entry;
+    }
     const promise=(async()=>{
       if(window.gdreamFetch){
         try{
-          const response=await window.gdreamFetch('local/cards/'+key+'.webp');
+          const path=small?'local/thumbs/':'local/cards/';
+          const response=await window.gdreamFetch(path+key+'.webp',true);
+          if(response instanceof Image)return response.src;
           if(!response.ok)return null;
           const bytes=new Uint8Array(await response.arrayBuffer());
-          let binary='';
-          for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
           const mime=bytes[0]===0xff&&bytes[1]===0xd8?'image/jpeg':
             bytes[0]===0x89&&bytes[1]===0x50&&bytes[2]===0x4e&&bytes[3]===0x47?'image/png':'image/webp';
-          return 'data:'+mime+';base64,'+btoa(binary);
+          return new Blob([bytes],{type:mime});
         }catch(e){return null}
       }
-      try{
-        return await new Promise((resolve,reject)=>{
-          const image=new Image();
-          image.onload=()=>resolve(image.src);
-          image.onerror=()=>reject(Error('missing'));
-          image.src='gdream_arcade/materials/cards/'+key+'.webp';
-        });
-      }catch(e){return null}
+      return new Promise(resolve=>{
+        const image=new Image();
+        image.onload=()=>resolve(image.src);
+        image.onerror=()=>resolve(null);
+        image.src='gdream_arcade/materials/cards/'+key+'.webp';
+      });
     })();
-    cardArtCache.set(key,promise);
+    if(cache.size>=(cache===thumbArt?48:12))cache.delete(cache.keys().next().value);
+    cache.set(key,promise);
+    promise.then(value=>{if(!value&&cache.get(key)===promise)cache.delete(key)});
     return promise;
   }
-  async function primaryArt(id,star){
-    const url=await loadCardArt(id,'normal');
-    return !url&&star>=3?loadCardArt(id,'after_training'):url;
+  async function primaryArt(id,star,small=false){
+    const value=await loadCardArt(id,'normal',small);
+    return !value&&star>=3?loadCardArt(id,'after_training',small):value;
   }
-  async function applyCardArt(tile,id,star){
-    const url=await primaryArt(id,star);
-    if(!url)return;
-    tile.style.backgroundImage='url("'+url+'")';
-    tile.classList.add('has-art');
+  // Never decode a page of HD cards behind an opaque reveal. A new page
+  // drops pending work; leave the bridge available to the viewer and music.
+  function queueTiles(){
+    if(tileFrame||!jobs.length||loadingTiles>=2||show||!viewer.hidden||dialog.hidden)return;
+    tileFrame=requestAnimationFrame(()=>{
+      tileFrame=0;
+      if(show||!viewer.hidden||dialog.hidden)return;
+      while(loadingTiles<2&&jobs.length){
+        const {tile,id,star}=jobs.shift();
+        if(!tile.isConnected)continue;
+        loadingTiles++;
+        primaryArt(id,star,true).then(value=>{
+          if(!value||!tile.isConnected)return;
+          tile.style.backgroundImage='url("'+urlFor(value,gridURLs)+'")';
+          tile.classList.add('has-art');
+        }).finally(()=>{loadingTiles--;queueTiles()});
+      }
+    });
   }
   function openCardViewer(id,star){
     const token=++viewerToken;
@@ -247,8 +281,9 @@ const recruitSpec={
     Promise.all([loadCardArt(id,'normal'),star>=3?loadCardArt(id,'after_training'):null]).then(urls=>{
       if(token!==viewerToken)return;
       status.textContent='卡面未收录';
-      urls.forEach((url,i)=>{
-        if(!url)return;
+      urls.forEach((value,i)=>{
+        if(!value)return;
+        const url=urlFor(value,viewerURLs);
         const label=i?'特训后':'特训前';
         const b=button(viewerTabs,label,'',()=>{
           viewerImage.alt='#'+id+' '+label;
@@ -266,6 +301,8 @@ const recruitSpec={
   function card(parent,item,tag){
     const {id,star}=item;
     const tile=box(parent,'rc-card bd-card star'+star);
+    // Intrinsic 4:3 height even before the background art loads in DHTML.
+    tile.innerHTML='<svg class="rc-size" viewBox="0 0 4 3" aria-hidden="true" focusable="false"></svg>';
     tile.dataset.id=id;tile.dataset.star=star;
     tile.style.setProperty('--hue',(id*137)%360);
     box(tile,'bd-record','✦');
@@ -273,62 +310,98 @@ const recruitSpec={
     if(tag)el('small',tag,tile);
     el('b','★'.repeat(star),tile);
     bestPools.describe(el('div','',tile),id,data.rules.region,true);
-    applyCardArt(tile,id,star);
+    jobs.push({tile,id,star});queueTiles();
     tile.tabIndex=0;
     tile.onkeydown=e=>{if(e.target===tile&&e.key==='Enter')tile.click()};
     tile.onclick=e=>{if(e.target.closest('button'))return;tile.focus({preventScroll:true});openCardViewer(id,star)};
     return tile;
   }
+  // GMod accepts one cold Bestdori fetch at a time. Background views must
+  // never replace the active account, navigate, or consume a roll reply.
+  const poolViews=new Map(),poolMeta=new Map();
+  const keyOf=r=>r.region+':'+r.gacha;
+  let poolQueue=Promise.resolve(),metaVersion;
+  async function readPool(r){
+    const req={op:'view',region:r.region,gacha:r.gacha};
+    if(local){
+      const saved=JSON.parse(localStorage.getItem(energy.key)||'{}');
+      const snap=saved.poolSnapshots?.[keyOf(r)]||await bestPools.load(r,false);
+      return sandbox(req,snap);
+    }
+    const id=++serial;
+    return new Promise(resolve=>{
+      const timeout=setTimeout(()=>{poolViews.delete(id);resolve(null)},32000);
+      poolViews.set(id,out=>{clearTimeout(timeout);poolViews.delete(id);resolve(out)});
+      window.gdream.recruit(id,JSON.stringify(req));
+    });
+  }
   function showPool(){
-    const {rules:r,wallet:w}=data;
-    const poolList=data.pools||r.pools||[{region:r.region,gacha:r.gacha}];
-    if(poolList.length>1){
-      const picker=box(body,'rc-pool-tabs');
-      el('b','同时开放卡池',picker);
-      poolList.forEach(p=>button(picker,(bestPools.regions[p.region]||'区服')+' #'+p.gacha,null,()=>{
-        if(p.gacha===r.gacha&&p.region===r.region)return;
-        requestDraw({op:'view',gacha:+p.gacha,region:+p.region});
-      }).className=p.gacha===r.gacha&&p.region===r.region?'primary':'');
-      el('small','每个卡池独立累计五星保底。',picker);
-    }
-    if(!data.bd){
-      el('p',regionName(r)+' 暂未加载，可重试或在规则设置中检查卡池。',body);
-      button(body,'重新加载卡池','rcReload',()=>open('pool'));
-      return;
-    }
-    const bd=data.bd;
-    const banner=box(body,'rc-banner bd-banner');
+    const {rules,version}=data;
+    if(metaVersion!==version){poolMeta.clear();metaVersion=version}
+    if(data.bd)poolMeta.set(keyOf(rules),data.bd);
+    const list=data.pools||rules.pools||[rules];
+    list.forEach((p,i)=>{
+      const r={...rules,region:+p.region,gacha:+p.gacha},key=keyOf(r);
+      const row=box(body,'rc-pool-row');
+      row.dataset.pool=key;
+      function paint(bd){
+        row.textContent='';
+        if(bd){poolMeta.set(key,bd);drawPool(row,r,bd,i);return}
+        el('p',regionName(r)+' 暂未加载，请检查卡池设置。',row);
+        button(row,'重新加载卡池',i?null:'rcReload',load);
+      }
+      function load(){
+        row.textContent='';
+        el('p',regionName(r)+'　加载中…',row);
+        poolQueue=poolQueue.then(async()=>{
+          if(!row.isConnected)return;
+          if(poolMeta.has(key))return paint(poolMeta.get(key));
+          let out;
+          try{out=await readPool(r)}catch(e){}
+          if(row.isConnected)paint(out&&out.version===version&&out.rules&&keyOf(out.rules)===key&&out.bd);
+          if(!local)await new Promise(done=>setTimeout(done,130));
+        });
+      }
+      if(poolMeta.has(key)||key===keyOf(rules))paint(poolMeta.get(key));
+      else load();
+    });
+    const {wallet:w}=data,r=rules;
+    el('p',!r.enabled?'当前已关闭招募与兑换':w.stars<Math.min(r.single,r.ten)?'星石不足。选曲时消耗体力，完成演奏即可获得星石。':
+      '重复卡自动转换为兑换券，可在图鉴自选未收集的五星卡。',body);
+  }
+  function drawPool(row,r,bd,index){
+    const w=data.wallet,suffix=index?'-'+index:'';
+    const misses=data.account.bdMissesByPool?.[keyOf(r)]||(keyOf(r)===keyOf(data.rules)?streak():0);
+    const banner=box(row,'rc-banner bd-banner');
     const info=box(banner,'bd-info');
     el('b','BESTDORI　/　'+regionName(r),info);
     el('h2',bd.name,info);
     el('p',bd.count+' 张卡　·　UP '+bd.up+' 张　·　UP 权重 '+r.up+'%',info);
     el('small',(r.native?'卡池基础概率':'自定义星级概率')+'　·　GDream 独立保底',info);
-    button(info,'查看卡池与单卡概率','rcPoolList',()=>openBook('current'));
+    button(info,'查看卡池与单卡概率','rcPoolList'+suffix,()=>{bdStar=0;openBook('current',1,r)});
     const record=box(banner,'bd-record','✦');
     loadBanner(r.gacha,banner,record);
-    const ratesRow=box(body,'rc-odds');
+    const ratesRow=box(row,'rc-odds');
     bd.rates.forEach((v,i)=>el('span',(i+2)+'★　'+v+'%',ratesRow).className='star'+(i+2));
-    const progress=box(body,'rc-progress');
+    const progress=box(row,'rc-progress');
     const meta=box(progress,'rc-between');
     const frozen=!bd.five;
-    el('div',frozen?'本池无五星，五星保底暂停':r.pity?'最多再抽 '+Math.max(1,r.pity-streak())+' 次必得五星':'五星保底已关闭',meta);
+    el('div',frozen?'本池无五星，五星保底暂停':r.pity?'最多再抽 '+Math.max(1,r.pity-misses)+' 次必得五星':'五星保底已关闭',meta);
     el('small',r.floor>2?'十连至少一张 '+r.floor+'★ 及以上':'十连保底已关闭',meta);
-    if(r.pity&&!frozen)box(box(progress,'rc-track'),'rc-fill').style.width=Math.min(100,streak()*100/r.pity)+'%';
-    const actions=box(body,'rc-actions');
+    if(r.pity&&!frozen)box(box(progress,'rc-track'),'rc-fill').style.width=Math.min(100,misses*100/r.pity)+'%';
+    const actions=box(row,'rc-actions');
     for(const n of [1,10]){
       const price=n===1?r.single:r.ten;
-      const b=button(actions,(n===1?'单抽':'十连')+'　★ '+price,'rcDraw'+n,()=>confirmCost(n,price));
+      const b=button(actions,(n===1?'单抽':'十连')+'　★ '+price,'rcDraw'+n+suffix,()=>confirmCost(n,price,null,r,bd));
       if(n===10)b.className='primary';
       b.disabled=!r.enabled||w.stars<price;
     }
-    el('p',!r.enabled?'当前已关闭招募与兑换':w.stars<Math.min(r.single,r.ten)?'星石不足。选曲时消耗体力，完成演奏即可获得星石。':
-      '重复卡自动转换为兑换券，可在图鉴自选未收集的五星卡。',body);
   }
-  function confirmCost(n,price,id){
+  function confirmCost(n,price,id,r=data.rules,bd=data.bd){
     if(pending||$('rcConfirm'))return;
     const area=box(body,'rc-check');
     const q=box(area,'rc-confirm');
-    el('b',regionName(data.rules)+' · '+data.bd.name,q);
+    el('b',regionName(r)+' · '+bd.name,q);
     el('h2',n?'消耗 '+price+' 星石招募 '+n+' 次？':'使用 '+price+' 张券兑换五星「#'+id+'」？',q);
     el('p',n?'星石余额　'+data.wallet.stars+' → '+(data.wallet.stars-price):'兑换不会改变五星保底进度。',q);
     button(q,'取消','rcCancel',()=>area.remove());
@@ -336,23 +409,39 @@ const recruitSpec={
     button(q,'确认','rcConfirm',()=>{
       area.remove();
       if(cfg.sfxEnabled){enableAudio().catch(()=>{});fiveShow.preload()}
-      requestDraw(n?{op:'roll',count:n}:{op:'exchange',card:id});
+      requestDraw(n?{op:'roll',count:n,region:r.region,gacha:r.gacha}:{op:'exchange',card:id});
     }).className='primary';
   }
   // Playback consumes the settled receipt only. No draw, RNG or wallet writes.
   let show;
-  const gachaPerfCapacity=360,gachaPerfAt=new Float64Array(gachaPerfCapacity),gachaPerfGap=new Float64Array(gachaPerfCapacity);
+  // Only used when the client asks Source to upscale the DHTML viewport.
+  // Map one click, not every mouse-move, and never dispatch behind the show.
+  window.gdreamShowClick=(x,y,w,h)=>{
+    if(!show||!(w>0&&h>0)||x<0||y<0||x>=w||y>=h)return;
+    const target=document.elementFromPoint(x*innerWidth/w,y*innerHeight/h);
+    if(!target||!show.root.contains(target))return;
+    const button=target.closest('button');
+    if(button)button.focus({preventScroll:true});
+    (button||show.root).click();
+  };
+  const gachaPerfCapacity=360,gachaPerfGap=new Float64Array(gachaPerfCapacity);
   let gachaPerfIndex=0,gachaPerfCount=0;
-  function watchGacha(root){
+  // A manual ticket or final card may sit for minutes. Stop sampling
+  // when its animations are over; idle time is not a dropped frame.
+  function watchGacha(root,duration){
+    show.watchUntil=performance.now()+duration;
+    if(show.watch)return;
     let previous=0;
     function sample(ts){
       if(!root.isConnected||!show||show.root!==root)return;
-      gachaPerfAt[gachaPerfIndex]=ts;gachaPerfGap[gachaPerfIndex]=previous?ts-previous:0;
+      show.watch=0;
+      if(ts>show.watchUntil)return;
+      gachaPerfGap[gachaPerfIndex]=previous?ts-previous:0;
       previous=ts;gachaPerfIndex=(gachaPerfIndex+1)%gachaPerfCapacity;
       gachaPerfCount=Math.min(gachaPerfCount+1,gachaPerfCapacity);
-      requestAnimationFrame(sample);
+      show.watch=requestAnimationFrame(sample);
     }
-    requestAnimationFrame(sample);
+    show.watch=requestAnimationFrame(sample);
   }
   window.gdreamGachaPerfSnapshot=()=>{
     const start=gachaPerfCount===gachaPerfCapacity?gachaPerfIndex:0,gaps=[];
@@ -364,8 +453,10 @@ const recruitSpec={
       const values=gaps.slice().sort((a,b)=>a-b);
       return +values[Math.min(values.length-1,Math.floor((values.length-1)*p))].toFixed(2);
     };
-    const windowMs=gachaPerfCount>1?Math.round(gachaPerfAt[(start+gachaPerfCount-1)%gachaPerfCapacity]-gachaPerfAt[start]):0;
-    return {active:!!(show&&show.root.isConnected),windowMs,frames:gaps.length,
+    const windowMs=Math.round(gaps.reduce((a,b)=>a+b,0));
+    const five=show&&show.root.querySelector('.sc-five');
+    return {active:!!(show&&show.root.isConnected),phase:show?show.root.dataset.phase:'off',
+      ...(five?{frame:Number(five.dataset.frame),canvas:five.width+'x'+five.height}:{}),windowMs,frames:gaps.length,
       rafP50:percentile(.5),rafP95:percentile(.95),rafMax:percentile(1),
       over25:gaps.filter(x=>x>25).length,over50:gaps.filter(x=>x>50).length};
   };
@@ -373,9 +464,9 @@ const recruitSpec={
   function stopShow(){
     if(!show)return;
     if(show.cancel)show.cancel();
-    show.music.stop();
+    cancelAnimationFrame(show.watch);show.music.stop();
     show.timers.forEach(clearTimeout);
-    show.root.remove();show=null;immersive(false);fiveShow.syncMenu();
+    show.root.remove();release(show.urls);show=null;immersive(false);fiveShow.syncMenu();queueTiles();
     if(!dialog.hidden&&$('rcReplay'))$('rcReplay').focus({preventScroll:true});
   }
   function playShow(rec,top){
@@ -386,6 +477,7 @@ const recruitSpec={
     root.setAttribute('aria-label','招募演出');
     const timers=new Set(),items=rec.items;
     // 抽卡演出默认手动推进：玩家先点票券撕开，再点“下一张/查看结果”。
+    const urls=new Map();
     let index=-1,auto=false,advance,finishAt=0;
     function later(fn,ms){
       const t=setTimeout(()=>{timers.delete(t);fn()},ms);
@@ -456,7 +548,7 @@ const recruitSpec={
       nextButton.textContent='手动撕票　✂';
       function tear(){
         if(root.dataset.phase!=='opening')return;
-        root.dataset.phase='cut';
+        root.dataset.phase='cut';watchGacha(root,1900);
         nextButton.textContent='查看卡片　›';
         cue('flick',0);cue('head',520);cue('tail',1140);
         finishAt=performance.now()+1850;
@@ -473,11 +565,14 @@ const recruitSpec={
     }
     function next(){
       if(show.cancel){show.cancel();show.cancel=null}
-      finishAt=0;
+      finishAt=0;release(urls);
       timers.forEach(clearTimeout);timers.clear();
       if(++index>=items.length){stopShow();return}
       const item=items[index],{id,star}=item;
       show.music.duck(false);
+      watchGacha(root,4600);
+      const upcoming=items[index+1];
+      if(gmod&&upcoming)later(()=>primaryArt(upcoming.id,upcoming.star),400);
 
       root.dataset.phase='reveal';root.className='sc-show star'+star+(gmod?' gd-gmod':'');
       count.textContent='LIVE  /  '+String(index+1).padStart(2,'0')+'  /  '+String(items.length).padStart(2,'0');
@@ -489,12 +584,12 @@ const recruitSpec={
       if(star===5&&!reduced.matches&&typeof fiveShow!=='undefined'){
         finishAt=Infinity;
         root.dataset.phase='loading';
-        show.cancel=fiveShow.start(shot,item,rec.region,primaryArt(id,star),(duration,speechMs)=>{
+        show.cancel=fiveShow.start(shot,item,rec.region,primaryArt(id,star).then(value=>shot.isConnected?urlFor(value,urls):null),(duration,speechMs)=>{
           if(speechMs){
             show.music.duck(true);
             later(()=>show.music.duck(false),speechMs);
           }
-          root.dataset.phase='five';
+          root.dataset.phase='five';watchGacha(root,duration+150);
           finishAt=performance.now()+duration;
           syncAuto();
         },()=>{
@@ -510,7 +605,7 @@ const recruitSpec={
       if(rare&&!reduced.matches){
         const gate=box(shot,'sc-gate');
         const caption=box(gate,'sc-line');
-        for(let i=0;i<24;i++){
+        for(let i=0;i<(gmod?12:24);i++){
           const dust=box(gate,'sc-dust','✦');
           dust.style.cssText='left:'+i*37%100+'%;top:'+i*53%100+'%;animation-delay:-'+i*.19+'s';
         }
@@ -521,25 +616,28 @@ const recruitSpec={
           lead=ms;
           gate.style.setProperty('--lead',ms+'ms');
           gate.classList.add('playing');
+          if(gmod)later(()=>gate.remove(),ms+550);
           finishAt=performance.now()+ms+3000;
           reveal();
         });
       }else reveal();
       function reveal(){
+        watchGacha(root,lead+4600);
         shot.style.setProperty('--lead',lead+'ms');
         const cardFrame=box(shot,'sc-frame');
         const art=box(cardFrame,'sc-art');
         box(art,'bd-record','✦');
-        primaryArt(id,star).then(url=>{
+        primaryArt(id,star).then(value=>{
           if(!art.isConnected)return;
+          const url=urlFor(value,urls);
           if(!url){box(art,'sc-missing','卡面未收录');return}
           const image=el('img','',art);
           image.alt='#'+id;image.src=url;
         });
         const sparks=box(shot,'sc-sparks');
-        for(let i=0;i<(rare?(gmod?16:32):(gmod?8:12));i++){
+        for(let i=0;i<(rare?(gmod?12:32):(gmod?8:12));i++){
           const spark=box(sparks,'','✦');
-          spark.style.cssText='left:'+((i*37+7)%100)+'%;top:'+((i*47+3)%98)+'%;animation-delay:'+(i%9)*.105+'s';
+          spark.style.cssText='left:'+((i*37+7)%100)+'%;top:'+((i*47+3)%98)+'%;animation-delay:'+((gmod?lead/1000:0)+(i%9)*.105)+'s';
         }
         const info=box(shot,'sc-info');
         const stars=box(info,'sc-stars');
@@ -560,10 +658,11 @@ const recruitSpec={
         syncAuto();
       }
     }
-    show={root,timers,next:advanceShow,music:fiveShow.soundtrack()};
-    gachaPerfIndex=gachaPerfCount=0;watchGacha(root);
+    show={root,timers,urls,next:advanceShow,music:fiveShow.soundtrack()};
+    gachaPerfIndex=gachaPerfCount=0;watchGacha(root,2100);
     nextButton.focus({preventScroll:true});
     if(top>=3&&!reduced.matches&&typeof fiveShow!=='undefined')fiveShow.warm(items);
+    if(gmod)primaryArt(items[0].id,items[0].star);
     intro();
   }
   function showReceipt(rec){
@@ -582,10 +681,10 @@ const recruitSpec={
     else if(cfg.sfxEnabled&&sounds)sounds.play(top===5?'fever':top===4?'flick':'head',0,cfg.sfx);
   }
 
-  function openBook(kind,page=1){
+  function openBook(kind,page=1,r=data.rules){
     if(pending)return;
     tab='album';book=kind;bdPage=page;
-    requestDraw({op:'collection',current:kind==='current',page,star:bdStar});
+    requestDraw({op:'collection',region:r.region,gacha:r.gacha,current:kind==='current',page,star:bdStar});
   }
   function showAlbum(){
     const a=data.account,r=data.rules;
@@ -764,7 +863,7 @@ const recruitSpec={
     if(can){
       const actions=box(body,'rc-actions');
       button(actions,'填入默认值','rcReset',()=>{
-        const original=data.rules,base=data.baseRules;data.rules=settings();data.baseRules=data.rules;body.textContent='';showRules();data.rules=original;data.baseRules=base;
+        const original=data.rules,base=data.baseRules;data.rules=settings();data.baseRules=data.rules;clearGrid();showRules();data.rules=original;data.baseRules=base;
       });
       button(actions,local?'保存本地规则':'保存全服规则','rcSave',()=>{
         const rules=read();
@@ -774,13 +873,14 @@ const recruitSpec={
     }
   }
   function render(){
-    body.textContent='';note.textContent='';dialog.scrollTop=0;
+    clearGrid();note.textContent='';dialog.scrollTop=0;
     const {account,wallet}=data;
     $('rcFunds').textContent=(local?'本地试玩':'本服')+'　★ '+wallet.stars+' 星石　·　'+account.tickets+' 券';
     dialog.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('on',b.dataset.tab===tab));
     ({pool:showPool,album:showAlbum,history:showHistory,rules:showRules,result:()=>showReceipt(data.receipt)})[tab]();
   }
   function reply(id,out){
+    if(poolViews.has(id))return poolViews.get(id)(out);
     if(!pending||pending.id!==id)return;
     const op=pending.op;
     pending=null;clearTimeout(timer);
@@ -789,7 +889,7 @@ const recruitSpec={
     if(dialog.hidden)return;
     if(!out.account){
       note.textContent=errors[out.error]||errors.db;
-      body.textContent='';
+      clearGrid();
       button(body,'重新查询','rcReload',()=>open('pool'));
       return;
     }
@@ -840,7 +940,7 @@ const recruitSpec={
     closeViewer();stopShow();
     binding=-1;dialog.hidden=false;tab=next;
     $('rcClose').focus();
-    body.textContent='';$('rcFunds').textContent='';
+    clearGrid();$('rcFunds').textContent='';
     requestDraw({op:'view'});
   }
   dialog.querySelectorAll('[data-tab]').forEach(btn=>btn.onclick=()=>{
@@ -850,7 +950,7 @@ const recruitSpec={
     else if(tab==='album'){bdStar=0;openBook('owned')}
     else requestDraw({op:'view'});
   });
-  $('rcClose').onclick=()=>{closeViewer();stopShow();dialog.hidden=true};
+  $('rcClose').onclick=()=>{closeViewer();stopShow();dialog.hidden=true;clearGrid()};
   $('recruit').onclick=()=>open('pool');
   $('openDrawRules').onclick=()=>open('rules');
   window.gdreamRecruitReady=()=>{

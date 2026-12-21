@@ -32,6 +32,7 @@ const duo=(()=>{
     $('powerSlot').appendChild($('power'));
     version++;prepared=null;loading=false;
     if(playing&&source)source.stop();
+    if(playing||paused)stageLive(false);
     playing=paused=false;cancelAnimationFrame(frame);
     canvas.hidden=$('overlay').hidden=$('duoModal').hidden=true;
     $('home').hidden=false;
@@ -109,6 +110,7 @@ const duo=(()=>{
       window.gdreamVersus=true;
       $('duoBar').hidden=false;
       document.body.classList.add('duo');
+      Object.assign($('infiniteLife'),{checked:true,disabled:true,title:'双人模式固定开启'});
       $('openRanks').hidden=true;
       // Single-player source and judgement overrides must not leak into a match.
       if(cfg.source!=='official')Promise.resolve().then(applySource);
